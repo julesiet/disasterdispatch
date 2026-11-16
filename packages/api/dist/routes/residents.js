@@ -1,4 +1,5 @@
 import { db } from '../db.js';
+import { pushHeatmapUpdate } from './heatmap.js';
 const phonePattern = '^\\+[1-9]\\d{1,14}$';
 const createResidentSchema = {
     body: {
@@ -9,6 +10,7 @@ const createResidentSchema = {
             phone: { type: 'string', pattern: phonePattern },
             lat: { type: 'number', minimum: -90, maximum: 90 },
             lng: { type: 'number', minimum: -180, maximum: 180 },
+            location_label: { type: 'string', maxLength: 300 },
         },
         additionalProperties: false,
     },
@@ -20,14 +22,27 @@ const getResidentSchema = {
         properties: { id: { type: 'string', format: 'uuid' } },
     },
 };
+const lookupResidentSchema = {
+    body: {
+        type: 'object',
+        required: ['first_name', 'last_name', 'phone'],
+        properties: {
+            first_name: { type: 'string', minLength: 1, maxLength: 120 },
+            last_name: { type: 'string', minLength: 1, maxLength: 120 },
+            phone: { type: 'string', pattern: phonePattern },
+        },
+        additionalProperties: false,
+    },
+};
 export async function residentsRoutes(app) {
     // POST /api/v1/residents
     app.post('/', { schema: createResidentSchema }, async (request, reply) => {
-        const { name, phone, lat, lng } = request.body;
+        const { name, phone, lat, lng, location_label } = request.body;
         try {
-            const { rows } = await db.query(`INSERT INTO residents (name, phone, location)
-         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
-         RETURNING id, name, phone, created_at`, [name, phone, lng, lat]);
+            const { rows } = await db.query(`INSERT INTO residents (name, phone, location, location_label)
+         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, $5)
+         RETURNING id, name, phone, location_label, created_at`, [name, phone, lng, lat, location_label?.trim() || null]);
+            pushHeatmapUpdate().catch(() => null);
             return reply.status(201).send(rows[0]);
         }
         catch (err) {
@@ -38,10 +53,27 @@ export async function residentsRoutes(app) {
             throw err;
         }
     });
+    // POST /api/v1/residents/lookup — local returning-resident lookup for the landing flow.
+    app.post('/lookup', { schema: lookupResidentSchema }, async (request, reply) => {
+        const { first_name, last_name, phone } = request.body;
+        const { rows } = await db.query(`SELECT id, name, phone, location_label,
+              ST_Y(location::geometry) AS lat,
+              ST_X(location::geometry) AS lng,
+              created_at
+       FROM residents
+       WHERE phone = $1
+         AND LOWER(SPLIT_PART(REGEXP_REPLACE(TRIM(name), '[[:space:]]+', ' ', 'g'), ' ', 1)) = LOWER($2)
+         AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(name), '[[:space:]]+', ' ', 'g'), '^.* ', '')) = LOWER($3)
+       LIMIT 1`, [phone.trim(), first_name.trim(), last_name.trim()]);
+        if (rows.length === 0) {
+            return reply.status(404).send({ error: 'No resident matches that name and phone number.' });
+        }
+        return rows[0];
+    });
     // GET /api/v1/residents/:id
     app.get('/:id', { schema: getResidentSchema }, async (request, reply) => {
         const { id } = request.params;
-        const { rows } = await db.query(`SELECT id, name, phone,
+        const { rows } = await db.query(`SELECT id, name, phone, location_label,
               ST_Y(location::geometry) AS lat,
               ST_X(location::geometry) AS lng,
               created_at

@@ -14,6 +14,7 @@ const migrations: string[] = [
     name        TEXT NOT NULL,
     phone       TEXT NOT NULL UNIQUE,
     location    GEOGRAPHY(POINT, 4326) NOT NULL,
+    location_label TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
 
@@ -83,6 +84,9 @@ const migrations: string[] = [
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+
+  // 008 — resident's latest selected address or map label (safe for existing databases)
+  `ALTER TABLE residents ADD COLUMN IF NOT EXISTS location_label TEXT`,
 ];
 
 async function migrate() {

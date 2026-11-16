@@ -17,12 +17,25 @@ export async function syncFirms() {
         console.warn('[firms-sync] FIRMS_BOUNDING_BOX not set — skipping live sync');
         return;
     }
-    const url = `${FIRMS_URL}/${apiKey}/VIIRS_SNPP_NRT/${bbox}/1`;
+    const bounds = bbox.split(',').map((coordinate) => Number(coordinate.trim()));
+    if (bounds.length !== 4 ||
+        bounds.some((coordinate) => !Number.isFinite(coordinate)) ||
+        bounds[0] < -180 || bounds[0] > 180 ||
+        bounds[1] < -90 || bounds[1] > 90 ||
+        bounds[2] < -180 || bounds[2] > 180 ||
+        bounds[3] < -90 || bounds[3] > 90 ||
+        bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) {
+        console.warn('[firms-sync] FIRMS_BOUNDING_BOX must be west,south,east,north with valid coordinate bounds — skipping live sync');
+        return;
+    }
+    const requestBbox = bounds.join(',');
+    const url = `${FIRMS_URL}/${apiKey}/VIIRS_SNPP_NRT/${requestBbox}/1`;
     let csvText;
     try {
         const res = await fetch(url);
         if (!res.ok) {
-            console.error(`[firms-sync] HTTP ${res.status} from FIRMS API`);
+            const responseBody = (await res.text()).split(apiKey).join('[redacted]').replace(/\s+/g, ' ').slice(0, 240);
+            console.error(`[firms-sync] HTTP ${res.status} from FIRMS API${responseBody ? `: ${responseBody}` : ''}`);
             return;
         }
         csvText = await res.text();

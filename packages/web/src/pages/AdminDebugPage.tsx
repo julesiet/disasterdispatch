@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import AddressSearch from '../components/AddressSearch';
+import { useResidentView } from '../ResidentViewContext';
 
 type AdminDriver = {
   id: string;
@@ -18,6 +20,7 @@ type AdminResident = {
   lat: number;
   lng: number;
   created_at: string;
+  location_label?: string | null;
 };
 
 type AdminZone = {
@@ -54,6 +57,12 @@ function coordinates(lat: number, lng: number): string {
   return `${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
 }
 
+function residentLocationLabel(resident: AdminResident): string {
+  const point = coordinates(resident.lat, resident.lng);
+  const address = resident.location_label?.trim();
+  return address && address !== point ? `${address} · ${point}` : point;
+}
+
 function AdminRecordEditor({
   target,
   apiKey,
@@ -69,6 +78,7 @@ function AdminRecordEditor({
   const [phone, setPhone] = useState(target.record && 'phone' in target.record ? target.record.phone : '');
   const [lat, setLat] = useState<number | null>(target.record && 'lat' in target.record ? Number(target.record.lat) : null);
   const [lng, setLng] = useState<number | null>(target.record && 'lng' in target.record ? Number(target.record.lng) : null);
+  const [locationLabel, setLocationLabel] = useState(target.record && 'location_label' in target.record ? target.record.location_label ?? '' : '');
   const [available, setAvailable] = useState(target.record && 'available' in target.record ? target.record.available : true);
   const [severity, setSeverity] = useState<AdminZone['severity']>(target.record && 'severity' in target.record ? target.record.severity : 'imminent');
   const [active, setActive] = useState(target.record && 'active' in target.record ? target.record.active : true);
@@ -104,7 +114,10 @@ function AdminRecordEditor({
         const isDriver = target.kind === 'driver';
         url = `/api/v1/admin/overview/${isDriver ? 'drivers' : 'residents'}${target.record ? `/${target.record.id}` : ''}`;
         method = target.record ? 'PATCH' : 'POST';
-        body = { name: name.trim(), phone: phone.trim(), lat, lng, ...(isDriver ? { available } : {}) };
+        body = {
+          name: name.trim(), phone: phone.trim(), lat, lng,
+          ...(isDriver ? { available } : { location_label: locationLabel.trim() }),
+        };
       }
 
       const response = await fetch(url, {
@@ -138,10 +151,11 @@ function AdminRecordEditor({
                 <AddressSearch
                   id="admin-record-location"
                   label="Search for a location"
-                  onSelect={(selected) => { setLat(selected.lat); setLng(selected.lng); }}
+                  onQueryChange={() => { setLat(null); setLng(null); setLocationLabel(''); }}
+                  onSelect={(selected) => { setLat(selected.lat); setLng(selected.lng); setLocationLabel(selected.label); }}
                 />
                 <p className={`admin-selected-location${lat === null || lng === null ? ' is-missing' : ''}`}>
-                  {lat === null || lng === null ? 'Select a search result to set the map point.' : `Current map point: ${coordinates(lat, lng)}`}
+                  {lat === null || lng === null ? 'Select a search result to set the map point.' : `${locationLabel || 'Saved map point'} · ${coordinates(lat, lng)}`}
                 </p>
               </div>
               {target.kind === 'driver' && (
@@ -178,15 +192,19 @@ function AdminRecordEditor({
 }
 
 export default function AdminDebugPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { startResidentView } = useResidentView();
+  const savedAdminState = location.state as { adminView?: View; adminSearch?: string } | null;
   const [apiKey, setApiKey] = useState(() => window.sessionStorage.getItem(ADMIN_KEY_STORAGE) ?? '');
   const [data, setData] = useState<AdminOverview | null>(null);
-  const [view, setView] = useState<View>('residents');
-  const [search, setSearch] = useState('');
+  const [view, setView] = useState<View>(savedAdminState?.adminView ?? 'residents');
+  const [search, setSearch] = useState(savedAdminState?.adminSearch ?? '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [editor, setEditor] = useState<EditorTarget | null>(null);
 
-  const loadOverview = async (key = apiKey) => {
+  const loadOverview = useCallback(async (key = apiKey) => {
     const trimmedKey = key.trim();
     if (!trimmedKey) {
       setError('Enter the ADMIN_API_KEY from your local .env file.');
@@ -212,7 +230,11 @@ export default function AdminDebugPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [apiKey]);
+
+  useEffect(() => {
+    if (savedAdminState?.adminView && apiKey.trim()) void loadOverview(apiKey);
+  }, [apiKey, loadOverview, savedAdminState?.adminView]);
 
   const clearKey = () => {
     window.sessionStorage.removeItem(ADMIN_KEY_STORAGE);
@@ -254,6 +276,20 @@ export default function AdminDebugPage() {
   const finishSave = () => {
     setEditor(null);
     void loadOverview(apiKey);
+  };
+
+  const viewAsResident = (resident: AdminResident) => {
+    const nameParts = resident.name.trim().split(/\s+/);
+    startResidentView({
+      resident: {
+        ...resident,
+        firstName: nameParts[0] ?? resident.name,
+        lastName: nameParts.slice(1).join(' '),
+      },
+      returnTo: `${location.pathname}${location.search}${location.hash}`,
+      returnState: { adminView: view, adminSearch: search },
+    });
+    navigate('/');
   };
 
   const filteredResidents = useMemo(() => {
@@ -386,10 +422,11 @@ export default function AdminDebugPage() {
                       <tr key={resident.id}>
                         <td data-label="Resident">{resident.name}</td>
                         <td data-label="Phone">{resident.phone}</td>
-                        <td data-label="Location"><a href={`https://www.openstreetmap.org/?mlat=${resident.lat}&mlon=${resident.lng}#map=16/${resident.lat}/${resident.lng}`} rel="noreferrer" target="_blank">{coordinates(resident.lat, resident.lng)}</a></td>
+                        <td data-label="Location"><a href={`https://www.openstreetmap.org/?mlat=${resident.lat}&mlon=${resident.lng}#map=16/${resident.lat}/${resident.lng}`} rel="noreferrer" target="_blank">{residentLocationLabel(resident)}</a></td>
                         <td data-label="Registered">{dateLabel(resident.created_at)}</td>
                         <td className="admin-id" data-label="Record ID">{resident.id}</td>
                         <td className="admin-actions" data-label="Actions">
+                          <button aria-label={`View live feed as ${resident.name}`} className="admin-view-as" disabled={loading} onClick={() => viewAsResident(resident)} type="button">View as</button>
                           <button onClick={() => setEditor({ kind: 'resident', record: resident })} type="button">Edit</button>
                           <button className="is-delete" disabled={loading} onClick={() => void deleteRecord('resident', resident.id, resident.name)} type="button">Delete</button>
                         </td>

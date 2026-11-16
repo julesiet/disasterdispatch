@@ -17,7 +17,7 @@ A local-first, full-stack disaster-response coordination platform. When a wildfi
 - SMS: Mock service (console + DB log), Twilio-ready interface
 - Disaster data: NASA FIRMS API + admin manual override
 - Frontend: React + TypeScript + Vite
-- Maps: Leaflet + OpenStreetMap tiles (monochrome basemap; incident overlays retain severity colors)
+- Maps: Leaflet with OpenStreetMap tiles styled in grayscale; incident, user, driver, and dispatch overlays retain their status colors
 - Live updates: Server-Sent Events (SSE) via Fastify
 
 ---
@@ -239,31 +239,33 @@ Provide the frontend with a live data feed of danger zones and per-grid-cell res
 Build the React frontend around the live incident map, with address/device/test-location input, risk context and resident guidance, plus resident and driver registration routes.
 
 **Expected Outcomes:**
-- `/` — live Leaflet map with OpenStreetMap tiles, displayed in grayscale while incident polygons retain severity colors. A floating sidebar shows location tools, active zones and resident counts. Users can search for an address, use device location, or choose a test location; nearby risk displays incident details and guidance/chat.
+- `/` — live Leaflet map with grayscale OpenStreetMap tiles. Incident polygons retain severity colors. A floating sidebar shows location tools, active zones and resident counts. Users can search for an address, use device location, or choose a test location; nearby risk displays incident details and guidance/chat.
+- `/dispatcher` — admin-key-protected live map of residents, drivers, and zone polygons with per-record checkboxes, resident scan radii, transport-request and pickup-candidate arrows, and polygon-zone drawing.
 - `/register/resident` — form to register a resident (name, phone, address with geocoding OR lat/lng input).
 - `/register/driver` — form to register a driver (name, phone, current location).
 - Heatmap auto-updates via SSE connection to `/api/v1/heatmap/stream`.
-- Driver View and Admin Debug are accessible as primary navigation tabs; resident/driver registration remain direct routes rather than primary tabs.
+- Driver View, Dispatcher View, and Admin Debug are accessible as primary navigation tabs; resident/driver registration remain direct routes rather than primary tabs.
 - Responsive layout with collapsible map side panels.
 
 **Todo List:**
 - [x] Install `leaflet`, `react-leaflet`, `@types/leaflet` in `packages/web`.
-- [x] Create `src/pages/HeatmapPage.tsx` — initialise Leaflet map centred on configured default coordinates, add OpenStreetMap tile layer.
+- [x] Create `src/pages/HeatmapPage.tsx` — initialise the Leaflet map centered on Los Angeles and render incident, grid, and location overlays as GeoJSON layers.
 - [x] Create `src/hooks/useHeatmapStream.ts` — opens an `EventSource` to the SSE endpoint and returns the latest heatmap data via React state.
 - [x] Render danger zone polygons as `Polygon` layers coloured by severity.
 - [x] Render grid cells as `Rectangle` layers with fill opacity proportional to `at_risk` count; on click show popup with stats.
 - [x] Create `src/pages/ResidentRegistrationPage.tsx` — form with name, phone (E.164), lat/lng fields; `POST /api/v1/residents` on submit.
 - [x] Create `src/pages/DriverRegistrationPage.tsx` — form with name, phone, lat/lng; `POST /api/v1/drivers` on submit.
 - [x] Set up React Router with routes `/`, `/register/resident`, `/register/driver`.
-- [x] Add primary navigation for Live Map, Driver View, and Admin Debug; keep registration routes available separately.
+- [x] Add primary navigation for Live Map, Driver View, Dispatcher View, and Admin Debug; keep registration routes available separately.
 - [x] Configure Vite proxy to forward `/api` requests to the Fastify backend (avoids CORS in dev).
 - [x] Add a brief welcome state before the live map sidebar and subtle interface motion.
 - [x] Add address search, device location, test-near-incident controls, zone selection highlighting, and consistent incident popups.
 - [x] Add collapsible side panels and resident risk guidance/chat on the live map.
-- [x] Style the Leaflet basemap in grayscale while keeping incident severity overlays colored.
+- [x] Style the Leaflet OpenStreetMap tiles in grayscale while preserving colored incident and resident-status overlays.
+- [x] Add a protected dispatcher map with all residents, drivers, zones, individual layer checkboxes, scan-radius rings, request links, and freeform polygon-zone creation.
 
 **Relevant Context:**
-- `react-leaflet` v4+ requires Leaflet CSS to be imported manually: `import 'leaflet/dist/leaflet.css'`.
+- Leaflet CSS is imported manually; map tiles come from OpenStreetMap.
 - Vite proxy config: `server.proxy: { '/api': 'http://localhost:3000' }` in `vite.config.ts`.
 - SSE in React: use `useEffect` to create `new EventSource('/api/v1/heatmap/stream')` and clean up on unmount.
 
@@ -318,7 +320,7 @@ Provide a convenient local-only view for inspecting and editing resident, driver
 
 **Relevant Context:**
 - This is a local development/debugging interface, not a production admin authentication system.
-- Zone creation currently uses rectangular bounds; editing an existing zone changes its severity or active state, not its polygon geometry.
+- Admin Debug's quick-create form uses rectangular bounds; Dispatcher View also supports drawing freeform polygon zones. Editing an existing zone changes its severity or active state, not its polygon geometry.
 
 ---
 
@@ -351,6 +353,7 @@ packages/
       pages/
         HeatmapPage.tsx
         DriverViewPage.tsx
+        DispatcherViewPage.tsx
         AdminDebugPage.tsx
         ResidentRegistrationPage.tsx
         DriverRegistrationPage.tsx

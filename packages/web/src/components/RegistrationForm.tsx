@@ -3,10 +3,10 @@ import { Link } from 'react-router-dom';
 import AddressSearch from './AddressSearch';
 
 type RegistrationKind = 'resident' | 'driver';
-type FormValues = { name: string; phone: string; lat: string; lng: string };
+type FormValues = { name: string; phone: string; lat: string; lng: string; location_label: string };
 const DRIVER_PROFILE_STORAGE_KEY = 'disasterdispatch.driverId';
 
-const EMPTY_FORM: FormValues = { name: '', phone: '', lat: '', lng: '' };
+const EMPTY_FORM: FormValues = { name: '', phone: '', lat: '', lng: '', location_label: '' };
 const PHONE_PATTERN = '^\\+[1-9]\\d{1,14}$';
 
 const copy: Record<RegistrationKind, { title: string; description: string; button: string }> = {
@@ -54,6 +54,7 @@ export default function RegistrationForm({ kind }: { kind: RegistrationKind }) {
           phone: form.phone.trim(),
           lat: Number(form.lat),
           lng: Number(form.lng),
+          ...(kind === 'resident' ? { location_label: form.location_label } : {}),
         }),
       });
       const result = (await response.json()) as { id?: string; error?: string; message?: string };
@@ -127,9 +128,9 @@ export default function RegistrationForm({ kind }: { kind: RegistrationKind }) {
       <AddressSearch
         id={`${kind}-address`}
         label="Location address or place"
-        onQueryChange={() => setForm((current) => ({ ...current, lat: '', lng: '' }))}
-        onSelect={({ lat, lng }) => {
-          setForm((current) => ({ ...current, lat: String(lat), lng: String(lng) }));
+        onQueryChange={() => setForm((current) => ({ ...current, lat: '', lng: '', location_label: '' }))}
+        onSelect={({ lat, lng, label }) => {
+          setForm((current) => ({ ...current, lat: String(lat), lng: String(lng), location_label: label }));
           setFeedback(null);
         }}
       />

@@ -3,13 +3,18 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useHeatmapStream } from '../hooks/useHeatmapStream';
 import AddressSearch from '../components/AddressSearch';
+import { useResidentView } from '../ResidentViewContext';
+import { useNavigate } from 'react-router-dom';
 
 const MAP_CENTER: [number, number] = [34.05, -118.24];
 const IMMINENT_DISTANCE_M = 2000;
 const APPROACHING_DISTANCE_M = 10000;
-const WELCOME_SESSION_KEY = 'disasterdispatch.liveMapWelcomeSeen';
+const RESIDENT_SESSION_KEY = 'disasterdispatch.liveResident';
 
-type Location = { lat: number; lng: number; source: 'manual' | 'device' | 'test' };
+type Location = { lat: number; lng: number; source: 'manual' | 'device' | 'test' | 'registered' };
+type ResidentProfile = { id: string; name: string; firstName: string; lastName: string; phone: string; lat: number; lng: number; created_at: string; location_label?: string | null };
+type EntryScreen = 'landing' | 'returning' | 'signup' | 'confirm' | 'map';
+type SignupLocation = { lat: number; lng: number; label: string };
 type Position2D = [number, number];
 type ZoneFeature = GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon>;
 type Incident = {
@@ -20,6 +25,17 @@ type Incident = {
   source: string;
 };
 type ChatMessage = { id: number; sender: 'desk' | 'you'; text: string; time: string };
+
+function readResidentProfile(): ResidentProfile | null {
+  try {
+    const value = window.sessionStorage.getItem(RESIDENT_SESSION_KEY);
+    if (!value) return null;
+    const profile = JSON.parse(value) as ResidentProfile;
+    return profile.id && profile.name && Number.isFinite(profile.lat) && Number.isFinite(profile.lng) ? profile : null;
+  } catch {
+    return null;
+  }
+}
 
 function zoneRings(feature: ZoneFeature): Position2D[][][] {
   if (feature.geometry.type === 'Polygon') {
@@ -122,22 +138,41 @@ function nowLabel(): string {
 
 export default function HeatmapPage() {
   const { data, status } = useHeatmapStream();
-  const [location, setLocation] = useState<Location | null>(null);
+  const { residentView, endResidentView } = useResidentView();
+  const navigate = useNavigate();
+  const [location, setLocation] = useState<Location | null>(() => {
+    const profile = residentView?.resident ?? readResidentProfile();
+    return profile ? { lat: profile.lat, lng: profile.lng, source: 'registered' } : null;
+  });
   const [locationError, setLocationError] = useState('');
   const [locating, setLocating] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [focusedZoneId, setFocusedZoneId] = useState<string | null>(null);
+  const [mapReady, setMapReady] = useState(false);
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
-  const [welcomeComplete, setWelcomeComplete] = useState(
-    () => window.sessionStorage.getItem(WELCOME_SESSION_KEY) === 'true',
-  );
+  const [residentProfile, setResidentProfile] = useState<ResidentProfile | null>(() => residentView?.resident ?? readResidentProfile());
+  const [entryScreen, setEntryScreen] = useState<EntryScreen>(() => residentView || readResidentProfile() ? 'map' : 'landing');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [returningFirstName, setReturningFirstName] = useState('');
+  const [returningLastName, setReturningLastName] = useState('');
+  const [returningPhone, setReturningPhone] = useState('');
+  const [signupLocation, setSignupLocation] = useState<SignupLocation | null>(null);
+  const [signupLocationMode, setSignupLocationMode] = useState<'address' | 'map'>('address');
+  const [signupLocationConfirmed, setSignupLocationConfirmed] = useState(false);
+  const [signupError, setSignupError] = useState('');
+  const [returningError, setReturningError] = useState('');
+  const [submittingEntry, setSubmittingEntry] = useState(false);
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const zonesLayerRef = useRef<L.LayerGroup | null>(null);
-  const gridLayerRef = useRef<L.LayerGroup | null>(null);
-  const locationLayerRef = useRef<L.LayerGroup | null>(null);
+  const zoneLayerRef = useRef<L.FeatureGroup | null>(null);
+  const gridLayerRef = useRef<L.FeatureGroup | null>(null);
+  const locationLayerRef = useRef<L.FeatureGroup | null>(null);
+  const signupMarkerRef = useRef<L.CircleMarker | null>(null);
+  const locationRef = useRef<Location | null>(location);
   const chatBodyRef = useRef<HTMLDivElement>(null);
 
   const reference = location ?? { lat: MAP_CENTER[0], lng: MAP_CENTER[1] };
@@ -162,6 +197,7 @@ export default function HeatmapPage() {
   }, [data, reference.lat, reference.lng]);
 
   const nearestIncident = incidents[0] ?? null;
+  locationRef.current = location;
   const riskTier = !location || !nearestIncident
     ? null
     : nearestIncident.distanceM <= IMMINENT_DISTANCE_M
@@ -189,79 +225,110 @@ export default function HeatmapPage() {
 
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
-    const map = L.map(mapContainerRef.current, { zoomControl: true }).setView(MAP_CENTER, 11);
+    const map = L.map(mapContainerRef.current, { zoomControl: true, preferCanvas: true })
+      .setView(MAP_CENTER, 11);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
     }).addTo(map);
-    const residentGridPane = map.createPane('residentGridPane');
-    residentGridPane.style.zIndex = '350';
-    zonesLayerRef.current = L.layerGroup().addTo(map);
-    gridLayerRef.current = L.layerGroup().addTo(map);
-    locationLayerRef.current = L.layerGroup().addTo(map);
+    const zones = L.featureGroup().addTo(map);
+    const grid = L.featureGroup().addTo(map);
+    const selectedLocation = L.featureGroup().addTo(map);
     mapRef.current = map;
-    const resizeFrame = window.requestAnimationFrame(() => map.invalidateSize());
+    zoneLayerRef.current = zones;
+    gridLayerRef.current = grid;
+    locationLayerRef.current = selectedLocation;
+    setMapReady(true);
 
     return () => {
-      window.cancelAnimationFrame(resizeFrame);
       map.remove();
       mapRef.current = null;
-      zonesLayerRef.current = null;
+      zoneLayerRef.current = null;
       gridLayerRef.current = null;
       locationLayerRef.current = null;
+      setMapReady(false);
     };
   }, []);
 
   useEffect(() => {
     const map = mapRef.current;
-    const zonesLayer = zonesLayerRef.current;
-    const gridLayer = gridLayerRef.current;
-    const locationLayer = locationLayerRef.current;
-    if (!map || !zonesLayer || !gridLayer || !locationLayer) return;
+    if (!map || entryScreen !== 'signup' || signupLocationMode !== 'map') {
+      if (map) map.getContainer().style.cursor = '';
+      return;
+    }
+    const container = map.getContainer();
+    container.style.cursor = 'crosshair';
+    const chooseMapLocation = (event: L.LeafletMouseEvent) => {
+      const point = event.latlng;
+      setSignupLocation({
+        lat: point.lat,
+        lng: point.lng,
+        label: `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`,
+      });
+      setSignupLocationConfirmed(false);
+      signupMarkerRef.current?.remove();
+      signupMarkerRef.current = L.circleMarker(point, {
+        radius: 9,
+        color: '#ffffff',
+        weight: 3,
+        fillColor: '#2578d5',
+        fillOpacity: 1,
+      }).addTo(map).bindPopup('Proposed registration location');
+    };
+    map.on('click', chooseMapLocation);
+    return () => {
+      map.off('click', chooseMapLocation);
+      container.style.cursor = '';
+    };
+  }, [entryScreen, signupLocationMode]);
 
-    zonesLayer.clearLayers();
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || entryScreen !== 'map' || location?.source !== 'registered') return;
+    map.flyTo([location.lat, location.lng], Math.max(map.getZoom(), 12), {
+      animate: true,
+      duration: 0.8,
+    });
+  }, [entryScreen, location, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const zones = zoneLayerRef.current;
+    const grid = gridLayerRef.current;
+    const selectedLocation = locationLayerRef.current;
+    if (!map || !mapReady || !zones || !grid || !selectedLocation) return;
+
+    zones.clearLayers();
     for (const incident of incidents) {
-      if (incident.id === focusedZoneId) continue;
-      const colour = incident.severity === 'imminent' ? '#d84a32' : '#e58a35';
-      L.geoJSON(incident.feature, {
-        style: {
-          color: colour,
-          fillColor: colour,
-          fillOpacity: 0.2,
-          weight: 2,
+      const selected = focusedZoneId === incident.id;
+      const feature = {
+        ...incident.feature,
+        properties: {
+          ...(incident.feature.properties ?? {}),
+          id: incident.id,
+          severity: incident.severity,
+          source: incident.source,
         },
-      })
-        .bindPopup(zonePopupContent(incident, location !== null))
-        .addTo(zonesLayer);
+      } as ZoneFeature;
+      const zone = L.geoJSON(feature, {
+        style: {
+          color: selected ? '#171715' : incident.severity === 'imminent' ? '#d84a32' : '#c57a32',
+          weight: selected ? 6 : 2,
+          opacity: selected ? 1 : 0.82,
+          fillColor: incident.severity === 'imminent' ? '#d84a32' : '#e58a35',
+          fillOpacity: selected ? 0.22 : 0.13,
+          dashArray: selected ? '7 5' : undefined,
+        },
+        onEachFeature: (_feature, layer) => {
+          layer.bindPopup(zonePopupContent(incident, locationRef.current !== null));
+          layer.on('click', () => setFocusedZoneId(incident.id));
+        },
+      });
+      zones.addLayer(zone);
+      if (selected) zone.bringToFront();
     }
 
-    const focusedIncident = incidents.find((incident) => incident.id === focusedZoneId);
-    if (focusedIncident) {
-      const colour = focusedIncident.severity === 'imminent' ? '#d84a32' : '#e58a35';
-      L.geoJSON(focusedIncident.feature, {
-        style: {
-          color: '#141b16',
-          fillColor: colour,
-          fillOpacity: 0.16,
-          opacity: 0.95,
-          weight: 10,
-        },
-      }).addTo(zonesLayer);
-      L.geoJSON(focusedIncident.feature, {
-        style: {
-          color: '#fff06a',
-          fillColor: colour,
-          fillOpacity: 0.26,
-          opacity: 1,
-          weight: 4,
-          dashArray: '9 5',
-        },
-      })
-        .bindPopup(zonePopupContent(focusedIncident, location !== null))
-        .addTo(zonesLayer);
-    }
-
-    gridLayer.clearLayers();
+    grid.clearLayers();
     for (const feature of data?.grid.features ?? []) {
       if (feature.geometry?.type !== 'Polygon') continue;
       const properties = (feature.properties ?? {}) as Record<string, unknown>;
@@ -273,67 +340,54 @@ export default function HeatmapPage() {
       if (!ring || ring.length < 4) continue;
       const centerLng = (ring[0]![0]! + ring[2]![0]!) / 2;
       const centerLat = (ring[0]![1]! + ring[2]![1]!) / 2;
-      const isInsideDangerZone = incidents.some(
-        (incident) => distanceToZoneMeters(centerLng, centerLat, incident.feature) === 0,
-      );
-      if (isInsideDangerZone) continue;
-      const color = atRisk > 0 ? '#e7593d' : waiting > 0 ? '#e5ab4b' : '#4d967c';
-      const rect = L.rectangle(
-        [
-          [ring[0]![1]!, ring[0]![0]!],
-          [ring[2]![1]!, ring[2]![0]!],
-        ],
-        {
-          pane: 'residentGridPane',
-          color,
-          fillColor: color,
+      if (incidents.some((incident) => distanceToZoneMeters(centerLng, centerLat, incident.feature) === 0)) continue;
+      const fillColor = atRisk > 0 ? '#e7593d' : waiting > 0 ? '#e5ab4b' : '#4d967c';
+      const cell = L.geoJSON(feature as GeoJSON.Feature<GeoJSON.Polygon>, {
+        style: {
+          color: fillColor,
+          weight: 1,
+          opacity: 0.8,
+          fillColor,
           fillOpacity: atRisk > 0 ? Math.min(0.72, 0.24 + atRisk * 0.1) : 0.3,
-          weight: 0.6,
         },
-      );
-      rect
-        .bindPopup(
-          `<strong>Resident status</strong><br/>Helped: ${helped}<br/>Waiting: ${waiting}<br/>At risk: ${atRisk}`,
-        )
-        .addTo(gridLayer);
+        onEachFeature: (_cellFeature, layer) => {
+          layer.bindPopup(
+            `<strong>Resident status</strong><br/>Helped: ${helped}<br/>Waiting: ${waiting}<br/>At risk: ${atRisk}`,
+          );
+        },
+      });
+      grid.addLayer(cell);
     }
 
-    locationLayer.clearLayers();
+    selectedLocation.clearLayers();
     if (location) {
       L.circle([location.lat, location.lng], {
         radius: APPROACHING_DISTANCE_M,
-        color: '#ed9a4c',
-        dashArray: '7 9',
-        fillColor: '#ed9a4c',
-        fillOpacity: 0.025,
+        color: '#e58a35',
         weight: 2,
-      }).addTo(locationLayer);
+        opacity: 0.72,
+        dashArray: '7 7',
+        fillColor: '#e58a35',
+        fillOpacity: 0.025,
+      }).addTo(selectedLocation);
       L.circle([location.lat, location.lng], {
         radius: IMMINENT_DISTANCE_M,
         color: '#d84a32',
-        dashArray: '7 7',
+        weight: 2,
+        opacity: 0.82,
+        dashArray: '5 5',
         fillColor: '#d84a32',
         fillOpacity: 0.045,
-        weight: 2,
-      }).addTo(locationLayer);
+      }).addTo(selectedLocation);
       L.circleMarker([location.lat, location.lng], {
         radius: 8,
-        color: '#fff',
+        color: '#ffffff',
         weight: 3,
         fillColor: '#2578d5',
         fillOpacity: 1,
-      })
-        .bindPopup('Selected location')
-        .addTo(locationLayer);
+      }).bindPopup('Selected location').addTo(selectedLocation);
     }
-  }, [data, focusedZoneId, incidents, location]);
-
-  useEffect(() => {
-    if (!location || !mapRef.current) return;
-    mapRef.current.flyTo([location.lat, location.lng], Math.max(mapRef.current.getZoom(), 11), {
-      duration: 0.6,
-    });
-  }, [location]);
+  }, [data, incidents, location, focusedZoneId, mapReady]);
 
   useEffect(() => {
     if (!conversationKey || !nearestIncident || !riskTier) {
@@ -366,6 +420,117 @@ export default function HeatmapPage() {
     [],
   );
 
+  const enterResidentMap = (profile: ResidentProfile) => {
+    window.sessionStorage.setItem(RESIDENT_SESSION_KEY, JSON.stringify(profile));
+    setResidentProfile(profile);
+    setLocation({ lat: profile.lat, lng: profile.lng, source: 'registered' });
+    setEntryScreen('map');
+    setLeftPanelCollapsed(false);
+    setSignupError('');
+    setReturningError('');
+  };
+
+  const finishResidentView = () => {
+    if (!residentView) return;
+    const { returnTo, returnState } = residentView;
+    endResidentView();
+    navigate(returnTo || '/admin', { state: returnState });
+  };
+
+  const lookupReturningResident = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setReturningError('');
+    setSubmittingEntry(true);
+    try {
+      const response = await fetch('/api/v1/residents/lookup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          first_name: returningFirstName.trim(),
+          last_name: returningLastName.trim(),
+          phone: returningPhone.trim(),
+        }),
+      });
+      const result = await response.json() as { id?: string; name?: string; phone?: string; lat?: number; lng?: number; created_at?: string; location_label?: string | null; error?: string };
+      if (!response.ok || !result.id || !result.name || result.lat === undefined || result.lng === undefined) {
+        throw new Error(result.error ?? 'Could not find a matching account. Check your name and phone number.');
+      }
+      const parts = result.name.trim().split(/\s+/);
+      enterResidentMap({
+        id: result.id,
+        name: result.name,
+        firstName: parts[0] ?? returningFirstName.trim(),
+        lastName: parts.slice(1).join(' ') || returningLastName.trim(),
+        phone: result.phone ?? returningPhone.trim(),
+        lat: Number(result.lat),
+        lng: Number(result.lng),
+        created_at: result.created_at ?? '',
+        location_label: result.location_label ?? null,
+      });
+    } catch (error) {
+      setReturningError(error instanceof Error ? error.message : 'Could not look up that account.');
+    } finally {
+      setSubmittingEntry(false);
+    }
+  };
+
+  const createResident = async () => {
+    if (!signupLocation || !signupLocationConfirmed) return;
+    const cleanFirstName = firstName.trim();
+    const cleanLastName = lastName.trim();
+    const cleanPhone = phone.trim();
+    if (!cleanFirstName || !cleanLastName) {
+      setSignupError('Enter both your first and last name.');
+      setEntryScreen('signup');
+      return;
+    }
+    if (!/^\+[1-9]\d{1,14}$/.test(cleanPhone)) {
+      setSignupError('Enter your phone number with country code, for example +15551234567.');
+      setEntryScreen('signup');
+      return;
+    }
+
+    setSubmittingEntry(true);
+    setSignupError('');
+    const fullName = `${cleanFirstName} ${cleanLastName}`.replace(/\s+/g, ' ');
+    try {
+      const response = await fetch('/api/v1/residents', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: fullName,
+          phone: cleanPhone,
+          lat: signupLocation.lat,
+          lng: signupLocation.lng,
+          location_label: signupLocation.label,
+        }),
+      });
+      const result = await response.json() as { id?: string; name?: string; phone?: string; created_at?: string; location_label?: string | null; error?: string };
+      if (!response.ok || !result.id) {
+        throw new Error(response.status === 409 ? 'That phone number is already registered. Choose the account lookup option instead.' : result.error ?? 'Registration failed. Please try again.');
+      }
+      const profile: ResidentProfile = {
+        id: result.id,
+        name: result.name ?? fullName,
+        firstName: cleanFirstName,
+        lastName: cleanLastName,
+        phone: result.phone ?? cleanPhone,
+        lat: signupLocation.lat,
+        lng: signupLocation.lng,
+        created_at: result.created_at ?? new Date().toISOString(),
+        location_label: result.location_label ?? signupLocation.label,
+      };
+      signupMarkerRef.current?.remove();
+      signupMarkerRef.current = null;
+      enterResidentMap(profile);
+    } catch (error) {
+      setSignupError(error instanceof Error ? error.message : 'Registration failed. Please try again.');
+      setEntryScreen('signup');
+    } finally {
+      setSubmittingEntry(false);
+    }
+  };
+
   const useDeviceLocation = () => {
     if (!navigator.geolocation) {
       setLocationError('Location access is not available in this browser. Search for an address or place instead.');
@@ -394,8 +559,26 @@ export default function HeatmapPage() {
 
   const focusIncident = (incident: Incident) => {
     setFocusedZoneId(incident.id);
-    const bounds = L.geoJSON(incident.feature).getBounds();
-    mapRef.current?.fitBounds(bounds.pad(0.7), { maxZoom: 13, duration: 0.7 });
+    let minLng = Number.POSITIVE_INFINITY;
+    let minLat = Number.POSITIVE_INFINITY;
+    let maxLng = Number.NEGATIVE_INFINITY;
+    let maxLat = Number.NEGATIVE_INFINITY;
+    for (const polygon of zoneRings(incident.feature)) {
+      for (const ring of polygon) {
+        for (const [lng, lat] of ring) {
+          minLng = Math.min(minLng, lng);
+          minLat = Math.min(minLat, lat);
+          maxLng = Math.max(maxLng, lng);
+          maxLat = Math.max(maxLat, lat);
+        }
+      }
+    }
+    if (Number.isFinite(minLng)) {
+      mapRef.current?.fitBounds(
+        [[minLat, minLng], [maxLat, maxLng]],
+        { padding: [90, 90], maxZoom: 13, animate: true, duration: 0.7 },
+      );
+    }
   };
 
   const sendChatMessage = (text = chatInput) => {
@@ -412,41 +595,129 @@ export default function HeatmapPage() {
     setChatInput('');
   };
 
-  const enterLiveMap = () => {
-    window.sessionStorage.setItem(WELCOME_SESSION_KEY, 'true');
-    setWelcomeComplete(true);
-  };
-
   const isNear = riskTier !== null;
   const connectionLabel = status === 'connected' ? 'ZONE FEED LIVE' : status === 'reconnecting' ? 'RECONNECTING' : 'CONNECTING';
-  const sourceLabel = location?.source === 'device' ? 'DEVICE LOCATION' : location?.source === 'test' ? 'TEST LOCATION' : location ? 'SELECTED LOCATION' : 'LOCATION NOT SET';
+  const sourceLabel = location?.source === 'registered' ? 'REGISTERED LOCATION' : location?.source === 'device' ? 'DEVICE LOCATION' : location?.source === 'test' ? 'TEST LOCATION' : location ? 'SELECTED LOCATION' : 'LOCATION NOT SET';
+  const residentCoordinates = residentProfile ? `${Number(residentProfile.lat).toFixed(5)}, ${Number(residentProfile.lng).toFixed(5)}` : '';
+  const savedAddressLabel = residentProfile?.location_label?.trim() ?? '';
+  const residentAddress = savedAddressLabel && savedAddressLabel !== residentCoordinates
+    ? `${savedAddressLabel} · ${residentCoordinates}`
+    : residentCoordinates;
   const selectedZone = nearestIncident;
 
   return (
-    <main className={`incident-console${isNear ? ' has-resident-alert' : ''}`}>
+    <main className={`incident-console${isNear ? ' has-resident-alert' : ''}${residentView ? ' is-resident-view' : ''}`}>
+      {residentView && (
+        <section className="resident-view-banner" aria-label="Resident view session" role="status">
+          <div>
+            <span className="resident-view-banner__eyebrow">ADMIN DEBUG SESSION // ACTIVE</span>
+            <strong>YOU ARE VIEWING THE LIVE FEED AS {residentView.resident.name.toUpperCase()}</strong>
+            <span className="resident-view-banner__details">
+              PHONE · {residentView.resident.phone} &nbsp; / &nbsp; MOST RECENT ADDRESS · {residentAddress}
+            </span>
+          </div>
+          <button className="resident-view-banner__cancel" onClick={finishResidentView} type="button">CANCEL · RETURN TO ADMIN VIEW</button>
+        </section>
+      )}
       {!leftPanelCollapsed ? (
-      <aside className={`incident-sidebar${welcomeComplete ? '' : ' incident-sidebar--welcome'}`} aria-label="Current incident status">
-        {!welcomeComplete ? (
-          <section className="welcome-panel" aria-labelledby="welcome-title">
-            <p className="welcome-panel__eyebrow">LIVE INCIDENT MAP // COMMUNITY VIEW</p>
-            <h1 id="welcome-title">Welcome to DisasterDispatch</h1>
-            <p className="welcome-panel__intro">
-              Check nearby incident zones and understand how close a location is to reported danger.
-            </p>
-            <div className="welcome-panel__steps" aria-label="How to use the live map">
-              <div><span>01</span><p>Search an address or use your current location.</p></div>
-              <div><span>02</span><p>Review the nearest active incident and its distance.</p></div>
-              <div><span>03</span><p>Choose a zone to highlight it on the map.</p></div>
-            </div>
-            <button className="console-button console-button--primary welcome-panel__button" onClick={enterLiveMap}>
-              Explore live map
-            </button>
-            <p className="welcome-panel__note">Proximity estimates are informational. Follow local emergency instructions.</p>
+      <aside className={`incident-sidebar${entryScreen === 'map' ? '' : ' incident-sidebar--welcome'}`} aria-label={entryScreen === 'map' ? 'Current incident status' : 'Resident entry'}>
+        {entryScreen !== 'map' ? (
+          <section className="welcome-panel resident-entry-panel" aria-labelledby="resident-entry-title">
+            <p className="welcome-panel__eyebrow">DISASTERDISPATCH // COMMUNITY VIEW</p>
+            {entryScreen === 'landing' && (
+              <>
+                <h1 id="resident-entry-title">Know what’s happening near you.</h1>
+                <p className="welcome-panel__intro">DisasterDispatch shows nearby incidents and helps you understand your proximity to danger.</p>
+                <p className="welcome-panel__note">A simple local view to help you stay informed and find guidance.</p>
+                <button className="console-button console-button--primary welcome-panel__button" onClick={() => { setSignupError(''); setEntryScreen('signup'); }} type="button">Get started</button>
+                <button className="resident-debug-link" onClick={() => { setReturningError(''); setEntryScreen('returning'); }} type="button">DEBUG: already have an account?</button>
+              </>
+            )}
+
+            {entryScreen === 'returning' && (
+              <form className="resident-entry-form" onSubmit={(event) => void lookupReturningResident(event)}>
+                <h1 id="resident-entry-title">Welcome back</h1>
+                <p className="welcome-panel__intro">Enter the name and phone number on your local resident record.</p>
+                <label>FIRST NAME<input autoComplete="given-name" onChange={(event) => setReturningFirstName(event.target.value)} required value={returningFirstName} /></label>
+                <label>LAST NAME<input autoComplete="family-name" onChange={(event) => setReturningLastName(event.target.value)} required value={returningLastName} /></label>
+                <label>PHONE NUMBER<input autoComplete="tel" onChange={(event) => setReturningPhone(event.target.value)} pattern="\+[1-9][0-9]{1,14}" placeholder="+15551234567" required title="Use international format, such as +15551234567." type="tel" value={returningPhone} /></label>
+                <p className="resident-entry-hint">Use the same international phone format used when you registered.</p>
+                {returningError && <p className="console-error" role="alert">{returningError}</p>}
+                <button className="console-button console-button--primary" disabled={submittingEntry} type="submit">{submittingEntry ? 'Checking…' : 'Open my map'}</button>
+                <button className="resident-debug-link" onClick={() => setEntryScreen('landing')} type="button">Back</button>
+              </form>
+            )}
+
+            {entryScreen === 'signup' && (
+              <form className="resident-entry-form" onSubmit={(event) => {
+                event.preventDefault();
+                if (!signupLocation || !signupLocationConfirmed) {
+                  setSignupError('Choose and confirm your address or map location before continuing.');
+                  return;
+                }
+                setSignupError('');
+                setEntryScreen('confirm');
+              }}>
+                <h1 id="resident-entry-title">Create your resident profile</h1>
+                <p className="welcome-panel__intro">Add your contact and location so the map can show nearby incident information.</p>
+                <label>FIRST NAME<input autoComplete="given-name" onChange={(event) => setFirstName(event.target.value)} required value={firstName} /></label>
+                <label>LAST NAME<input autoComplete="family-name" onChange={(event) => setLastName(event.target.value)} required value={lastName} /></label>
+                <label>PHONE NUMBER<input autoComplete="tel" onChange={(event) => setPhone(event.target.value)} pattern="\+[1-9][0-9]{1,14}" placeholder="+15551234567" required title="Use international format, such as +15551234567." type="tel" value={phone} /></label>
+                <div className="resident-location-choice" role="group" aria-label="Choose how to set your location">
+                  <button className={signupLocationMode === 'address' ? 'is-selected' : ''} onClick={() => { setSignupLocationMode('address'); setSignupLocation(null); setSignupLocationConfirmed(false); signupMarkerRef.current?.remove(); }} type="button">Enter an address</button>
+                  <button className={signupLocationMode === 'map' ? 'is-selected' : ''} onClick={() => { setSignupLocationMode('map'); setSignupLocation(null); setSignupLocationConfirmed(false); signupMarkerRef.current?.remove(); }} type="button">Place on map</button>
+                </div>
+                {signupLocationMode === 'address' ? (
+                  <AddressSearch
+                    id="signup-address-search"
+                    label="HOME OR CURRENT ADDRESS"
+                    onSelect={({ lat, lng, label }) => {
+                      setSignupLocation({ lat, lng, label });
+                      setSignupLocationConfirmed(false);
+                      mapRef.current?.flyTo([lat, lng], Math.max(mapRef.current.getZoom(), 13), {
+                        animate: true,
+                        duration: 0.8,
+                      });
+                    }}
+                    onQueryChange={() => { setSignupLocation(null); setSignupLocationConfirmed(false); }}
+                  />
+                ) : (
+                  <p className="resident-entry-hint">Click your location on the map. A marker will appear; confirm it here before continuing.</p>
+                )}
+                {signupLocation && (
+                  <div className="resident-location-confirmation">
+                    <span>{signupLocation.label}</span>
+                    <button className="console-button" onClick={() => setSignupLocationConfirmed(true)} type="button">
+                      {signupLocationConfirmed ? 'Location confirmed' : signupLocationMode === 'map' ? 'Confirm pinned location' : 'Use this address'}
+                    </button>
+                  </div>
+                )}
+                {signupLocationMode === 'map' && <p className="resident-map-selection">{signupLocation ? 'PIN PLACED — CONFIRM TO CONTINUE' : 'WAITING FOR MAP PIN'}</p>}
+                {signupError && <p className="console-error" role="alert">{signupError}</p>}
+                <button className="console-button console-button--primary" disabled={!signupLocationConfirmed} type="submit">Review registration</button>
+                <button className="resident-debug-link" onClick={() => setEntryScreen('landing')} type="button">Back</button>
+              </form>
+            )}
+
+            {entryScreen === 'confirm' && (
+              <section className="resident-entry-form" aria-labelledby="resident-entry-title">
+                <h1 id="resident-entry-title">Confirm your details</h1>
+                <p className="welcome-panel__intro">Review your information. Confirm once more to add this profile to the local database.</p>
+                <div className="resident-review-card">
+                  <span>NAME</span><strong>{firstName.trim()} {lastName.trim()}</strong>
+                  <span>PHONE</span><strong>{phone.trim()}</strong>
+                  <span>LOCATION</span><strong>{signupLocation?.label ?? 'No location selected'}</strong>
+                </div>
+                {signupError && <p className="console-error" role="alert">{signupError}</p>}
+                <button className="console-button console-button--primary" disabled={submittingEntry || !signupLocationConfirmed} onClick={() => void createResident()} type="button">{submittingEntry ? 'Registering…' : 'Confirm & register'}</button>
+                <button className="resident-debug-link" onClick={() => setEntryScreen('signup')} type="button">Back to edit details</button>
+              </section>
+            )}
           </section>
         ) : (
           <>
         <div className="sidebar-section-title">
-          <span>current incident status</span>
+          <span>{residentProfile ? `welcome, ${residentProfile.firstName}!` : 'current incident status'}</span>
           <div className="sidebar-section-title__actions">
             <span className="mono-small">N={incidents.length.toLocaleString()}</span>
             <button
@@ -498,6 +769,7 @@ export default function HeatmapPage() {
             </button>
           </div>
           <p className="location-mode">{sourceLabel}</p>
+          {residentProfile && <p className="location-mode location-mode--address">MOST RECENT ADDRESS · {residentAddress}</p>}
           {locationError && <p className="console-error" role="alert">{locationError}</p>}
         </section>
 
