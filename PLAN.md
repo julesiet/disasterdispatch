@@ -324,6 +324,80 @@ Provide a convenient local-only view for inspecting and editing resident, driver
 
 ---
 
+### Sub-Task 11 — AI-Powered Location-Aware Disaster Assistance Chatbot
+
+**Status:** [ ] pending (Phase A in progress)
+
+**Intent:**
+Implement a RAG-powered conversational assistant in the existing Resident View that
+retrieves live disaster data from PostgreSQL/PostGIS, generates grounded conversational
+responses using IBM Granite 3.3 2B via Ollama, and integrates with the existing
+transport-request workflow.
+
+**Revised Design Requirements:**
+- Users must be able to request assistance at a selected pickup location that may differ from their registered home address.
+- Emergency escalation must not depend solely on proximity to a reported zone or on the AI model — it fires deterministically when the nearest active zone is within `IMMINENT_RADIUS_M`.
+- Verified disaster facts (zone count, distance, severity, source label, freshness) and transport status are returned as structured fields separate from AI-generated text.
+- A resident UUID alone is not treated as authentication.
+- The chatbot handles stale incident data, unavailable NASA FIRMS, missing locations, and locations outside the monitored bounding box.
+- All existing application functionality and UI styling is preserved.
+
+**Expected Outcomes:**
+- `POST /api/v1/chat` accepts `{ lat, lng, message, history?, lang?, pickupLat?, pickupLng? }` and returns `{ reply, context: { nearbyZones, emergencyEscalation, coverageNote, dataFreshnessNote }, suggestedActions }`.
+- `nearbyZones` data is sourced entirely from the DB; AI never generates zone facts.
+- `emergencyEscalation: true` fires deterministically from DB data before Ollama is called.
+- When Ollama is unreachable, `reply` is a pre-written fallback string; HTTP status is still 200.
+- System prompt forbids the model from fabricating dispatch confirmations or zone data.
+- Server-side redaction replaces any AI phrase matching dispatch confirmation patterns.
+- The endpoint is entirely read-only — no DB writes, no transport requests.
+- `ChatPanel` component in Resident View always visible in map mode, presents structured `context` facts separately from AI `reply`, language toggle (EN/ES), two-step transport confirmation.
+- Transport requests accept an optional different pickup location from the registered address.
+
+**Phases:**
+
+**Phase A — Backend RAG Chat Endpoint** `[x] done`
+- [x] Verify all column names against migration SQL
+- [x] Create `packages/api/src/routes/chat.ts`
+- [x] Register `chatRoutes` in `app.ts` under `/api/v1/chat`
+- [x] Add `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_MS` to `.env.example`
+- [x] Validate with `npm.cmd run build` and `npm.cmd run lint`
+
+**Phase B — Backend: Transport-Request-via-Chat Endpoint** `[ ] pending`
+- [ ] Migration 009: add `pickup_location GEOGRAPHY(POINT,4326)` to `transport_requests`
+- [ ] Add `POST /api/v1/chat/request-transport` accepting `{ residentId, pickupLat?, pickupLng? }`
+- [ ] Duplicate-check, tier/priority derivation, dispatch engine call, heatmap push
+
+**Phase C — Frontend: ChatPanel Component** `[ ] pending`
+- [ ] Create `packages/web/src/components/ChatPanel.tsx`
+- [ ] Wire to `POST /api/v1/chat`; present `context` facts and `reply` separately
+- [ ] Language toggle (EN/ES); two-step transport confirmation with pickup location selector
+- [ ] Replace inline chat stub in `HeatmapPage.tsx`; panel always visible in map mode
+
+**Phase D — Language Support & Edge-Case Hardening** `[ ] pending`
+- [ ] Spanish translations for all deterministic server strings
+- [ ] Staleness and coverage warnings displayed in the UI
+- [ ] Additional guardrails for missing location and outside-coverage-area edge cases
+
+**New Files:**
+- `packages/api/src/routes/chat.ts` — RAG endpoint + (Phase B) transport sub-endpoint
+- `packages/web/src/components/ChatPanel.tsx` — chat UI component (Phase C)
+- `subtask-11-plan.md` — detailed per-phase plan
+
+**Modified Files:**
+- `packages/api/src/app.ts` — register `chatRoutes`
+- `.env.example` — add `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_MS`
+- (Phase B) `packages/api/src/db/migrate.ts` — migration 009 pickup_location
+- (Phase C) `packages/web/src/pages/HeatmapPage.tsx` — replace inline chat stub
+
+**Relevant Context:**
+- Ollama must be running locally: `ollama serve` on `http://127.0.0.1:11434`
+- Model must be pulled first: `ollama pull granite3.3:2b`
+- Risk threshold env vars (`APPROACHING_RADIUS_M`, `IMMINENT_RADIUS_M`) are reused — no new conflicting thresholds introduced
+- `danger_zones` columns: `id`, `source` ('firms'|'admin'), `zone` (GEOGRAPHY POLYGON), `severity`, `active`, `created_at`, `updated_at` — no `frp` column; freshness from `updated_at`
+- See `subtask-11-plan.md` for full per-phase detail
+
+---
+
 ## Architecture Reference
 
 ```
@@ -335,6 +409,7 @@ packages/
         drivers.ts
         driver-view.ts
         heatmap.ts
+        chat.ts           # RAG chatbot endpoint (Sub-Task 11)
         sms-webhook.ts
         admin/
           overview.ts
@@ -389,3 +464,6 @@ package.json          # npm workspaces root
 | `ADMIN_API_KEY` | Key for admin route access | — |
 | `PORT` | API server port | `3000` |
 | `CORS_ORIGIN` | Frontend origin for CORS | `http://localhost:5173` |
+| `OLLAMA_BASE_URL` | Base URL for local Ollama instance | `http://127.0.0.1:11434` |
+| `OLLAMA_MODEL` | Model identifier passed to Ollama | `granite3.3:2b` |
+| `OLLAMA_TIMEOUT_MS` | AbortController timeout for Ollama calls in ms | `25000` |
