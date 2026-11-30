@@ -588,15 +588,15 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     // ── 6. Call Ollama; on any failure return the pre-written fallback ────────
     const rawReply = await callOllama(systemPrompt, history, message);
     const aiUnavailable = rawReply === null;
-    let reply = rawReply ?? FALLBACK[lang];
+let aiReply = rawReply ?? FALLBACK[lang];
 
     // ── 7. Server-side guardrails on the AI output ───────────────────────────
-    reply = redactDispatchFabrication(reply, lang);
+aiReply = redactDispatchFabrication(aiReply, lang);
 
     // ── 8. Prepend emergency directive deterministically ─────────────────────
     //    Fires based on DB proximity data, not on AI response content.
     if (emergencyEscalation) {
-      reply = EMERGENCY_PREPEND[lang] + reply;
+aiReply = EMERGENCY_PREPEND[lang] + aiReply;
     }
 
     context.aiUnavailable = aiUnavailable;
@@ -620,6 +620,6 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       '[chat] request handled',
     );
 
-    return { reply, context, suggestedActions };
+return { reply: aiReply, context, suggestedActions };
   });
 }
