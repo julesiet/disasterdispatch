@@ -32,6 +32,39 @@ function getChatQueryRadiusM(): number {
   return getApproachingRadiusM() + 5_000;
 }
 
+// Rate limit: max requests per IP per window (protects local Ollama from flooding).
+const RATE_LIMIT_MAX = Number(process.env['CHAT_RATE_LIMIT_MAX'] ?? 20);
+const RATE_LIMIT_WINDOW_MS = Number(process.env['CHAT_RATE_LIMIT_WINDOW_MS'] ?? 60_000);
+
+// ── In-process rate limiter (no external dependencies) ───────────────────────
+
+type RateBucket = { count: number; resetAt: number };
+const rateBuckets = new Map<string, RateBucket>();
+
+/** Returns true if the request is within the allowed rate. */
+function checkRateLimit(ip: string): boolean {
+  const now = Date.now();
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    rateBuckets.set(ip, bucket);
+    return true;
+  }
+  bucket.count += 1;
+  return bucket.count <= RATE_LIMIT_MAX;
+}
+
+// Prune stale buckets every 10 minutes to avoid unbounded memory growth.
+setInterval(
+  () => {
+    const now = Date.now();
+    for (const [key, bucket] of rateBuckets) {
+      if (now >= bucket.resetAt) rateBuckets.delete(key);
+    }
+  },
+  10 * 60 * 1000,
+);
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 type ChatHistoryEntry = {
@@ -45,7 +78,10 @@ type ZoneSummary = {
   source: 'firms' | 'admin';
   sourceLabel: string;
   distanceM: number;
+  /** Age of the original satellite/admin observation in hours. */
   ageHours: number;
+  /** Age since the record was last confirmed by a sync, in hours. */
+  lastSeenHours: number;
 };
 
 type SuggestedAction = {
@@ -58,6 +94,10 @@ type ChatContext = {
   emergencyEscalation: boolean;
   coverageNote: string | null;
   dataFreshnessNote: string | null;
+  /** True when Ollama was not reachable and a fallback was returned. */
+  aiUnavailable?: boolean;
+  /** True when FIRMS is not configured or has a placeholder key. */
+  firmsUnconfigured?: boolean;
 };
 
 type ChatResponse = {
@@ -105,6 +145,8 @@ type ZoneRow = {
   source: 'firms' | 'admin';
   dist_m: number;
   updated_at: Date;
+  /** Original satellite acquisition time (FIRMS only); equals created_at for admin zones. */
+  observed_at: Date;
 };
 
 async function fetchNearbyZones(lat: number, lng: number): Promise<ZoneRow[]> {
@@ -118,7 +160,8 @@ async function fetchNearbyZones(lat: number, lng: number): Promise<ZoneRow[]> {
          zone::geography,
          ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
        )::float AS dist_m,
-       updated_at
+       updated_at,
+       COALESCE(observed_at, created_at) AS observed_at
      FROM danger_zones
      WHERE active = true
        AND ST_DWithin(
@@ -131,6 +174,14 @@ async function fetchNearbyZones(lat: number, lng: number): Promise<ZoneRow[]> {
     [lng, lat, radiusM],
   );
   return rows;
+}
+
+// ── FIRMS configuration probe ─────────────────────────────────────────────────
+
+function isFirmsConfigured(): boolean {
+  const key = process.env['NASA_FIRMS_API_KEY'];
+  const bbox = process.env['FIRMS_BOUNDING_BOX'];
+  return !!(key && key !== 'your_firms_api_key_here' && bbox && bbox.trim().length > 0);
 }
 
 // ── Coverage-area check ──────────────────────────────────────────────────────
@@ -164,11 +215,23 @@ const STALE_THRESHOLD_HOURS = 2;
 function buildFreshnessNote(zones: ZoneRow[]): string | null {
   if (zones.length === 0) return null;
   const nearest = zones[0]!;
-  const ageMs = Date.now() - new Date(nearest.updated_at).getTime();
-  const ageHours = ageMs / (1000 * 60 * 60);
-  if (ageHours >= STALE_THRESHOLD_HOURS) {
+
+  // observed_at is the original satellite acquisition time (or admin creation time).
+  // updated_at is the last time the row was touched (upsert / sync confirmation).
+  const observedMs = Date.now() - new Date(nearest.observed_at).getTime();
+  const observedHours = observedMs / (1000 * 60 * 60);
+
+  const syncMs = Date.now() - new Date(nearest.updated_at).getTime();
+  const syncHours = syncMs / (1000 * 60 * 60);
+
+  if (observedHours >= STALE_THRESHOLD_HOURS) {
+    const h = Math.round(observedHours);
+    const syncNote =
+      syncHours < STALE_THRESHOLD_HOURS
+        ? ' The sync system re-confirmed this zone recently.'
+        : ` The sync system last confirmed this zone ${Math.round(syncHours)} hours ago.`;
     return (
-      `The nearest incident record was last updated ${Math.round(ageHours)} hours ago. ` +
+      `The nearest incident was originally observed ${h} hour${h !== 1 ? 's' : ''} ago.${syncNote} ` +
       'Real-time conditions may have changed. Check official emergency services for current status.'
     );
   }
@@ -184,20 +247,52 @@ function buildSourceLabel(source: 'firms' | 'admin'): string {
 }
 
 function toZoneSummary(row: ZoneRow): ZoneSummary {
-  const ageMs = Date.now() - new Date(row.updated_at).getTime();
+  const observedMs = Date.now() - new Date(row.observed_at).getTime();
+  const syncMs = Date.now() - new Date(row.updated_at).getTime();
   return {
     id: row.id,
     severity: row.severity,
     source: row.source,
     sourceLabel: buildSourceLabel(row.source),
     distanceM: Math.round(row.dist_m),
-    ageHours: Math.round((ageMs / (1000 * 60 * 60)) * 10) / 10,
+    ageHours: Math.round((observedMs / (1000 * 60 * 60)) * 10) / 10,
+    lastSeenHours: Math.round((syncMs / (1000 * 60 * 60)) * 10) / 10,
   };
+}
+
+// ── Self-reported emergency detection ───────────────────────────────────────
+//
+// Detects explicit statements of immediate danger in English and Spanish,
+// independently of any recorded incident proximity.
+// Intentionally conservative: targets direct first-person danger reports.
+
+const SELF_REPORT_PATTERNS: RegExp[] = [
+  // English
+  /\b(i(('?m| am)|'?ve been))\s+(trapped|stuck|surrounded|injured|hurt|on\s+fire|burning)\b/i,
+  /\b(fire\s+is\s+(here|at\s+my|right\s+(outside|next)))\b/i,
+  /\b(i\s+need\s+(help|rescue|assistance)\s+(now|immediately|urgently))\b/i,
+  /\b(emergency|evacuate\s+now|help\s+me|save\s+me)\b/i,
+  /\bi\s+can\s+(see|smell)\s+(the\s+)?fire\b/i,
+  /\bfire\s+is\s+coming\b/i,
+  // Spanish
+  /\b(estoy\s+(atrapado|atrapada|herido|herida|rodeado|rodeada|en\s+llamas))\b/i,
+  /\b(el\s+fuego\s+est[aá]\s+(aqu[ií]|llegando|cerca))\b/i,
+  /\b(necesito\s+ayuda\s+(ahora|ya|inmediatamente))\b/i,
+  /\b(emergencia|ay[uú]denme|s[oó]corr(o|an))\b/i,
+  /\bveo\s+(el\s+)?fuego\b/i,
+];
+
+function detectSelfReportedEmergency(message: string): boolean {
+  return SELF_REPORT_PATTERNS.some((pattern) => pattern.test(message));
 }
 
 // ── System prompt builder ────────────────────────────────────────────────────
 
-function buildSystemPrompt(zones: ZoneSummary[], lang: 'en' | 'es'): string {
+function buildSystemPrompt(
+  zones: ZoneSummary[],
+  lang: 'en' | 'es',
+  firmsConfigured: boolean,
+): string {
   const langInstruction =
     lang === 'es' ? 'You MUST respond entirely in Spanish.' : 'Respond in English.';
 
@@ -208,10 +303,21 @@ function buildSystemPrompt(zones: ZoneSummary[], lang: 'en' | 'es'): string {
           .map(
             (z, i) =>
               `Zone ${i + 1}: severity=${z.severity}, source="${z.sourceLabel}", ` +
-              `distance=${z.distanceM}m from the user's location, ` +
-              `last updated ${z.ageHours} hours ago.`,
+              `distance=${z.distanceM}m, ` +
+              `observation age=${z.ageHours}h, last sync confirmation=${z.lastSeenHours}h ago.`,
           )
           .join('\n');
+
+  const firmsNote = firmsConfigured
+    ? 'NASA FIRMS satellite data is configured and active for this installation.'
+    : 'NASA FIRMS satellite data is NOT configured for this installation. Only manually simulated incidents are available.';
+
+  const coverageDisclaimer =
+    zones.length === 0
+      ? 'IMPORTANT: The absence of recorded incidents does NOT confirm that the area is safe. ' +
+        'The database only reflects incidents that have been reported or detected within the monitoring coverage area. ' +
+        'Conditions outside the monitored area are unknown.'
+      : '';
 
   return [
     'You are a calm, factual disaster assistance assistant for a local emergency coordination application.',
@@ -220,15 +326,21 @@ function buildSystemPrompt(zones: ZoneSummary[], lang: 'en' | 'es'): string {
     'INCIDENT DATA FROM DATABASE (treat as ground truth — do not modify or extrapolate):',
     zoneBlock,
     '',
+    firmsNote,
+    coverageDisclaimer,
+    '',
     'STRICT RULES — follow these without exception:',
     '1. Never invent, estimate, or extrapolate incident data beyond what is listed above.',
-    '2. Never state or imply that a transport vehicle has been dispatched, is on its way, or will arrive. Only the application can confirm dispatch after a user explicitly requests it.',
+    '2. CRITICAL: Never state or imply that a transport vehicle has been dispatched, is on its way, or will arrive.',
+    '   Only the application can confirm dispatch after a user explicitly requests it through the official transport button.',
     '3. Never confirm that a transport request has been submitted. Only the application can do this.',
     '4. If the user asks about their transport status, tell them to use the transport request button in the application.',
     '5. Keep responses concise — 2 to 4 sentences unless more detail is clearly needed.',
     '6. If you do not have enough information to answer safely, say so and direct the user to official emergency services.',
     '7. Always distinguish between NASA FIRMS satellite-detected incidents and simulated or manually reported incidents.',
     '8. Do not speculate about fire behavior, evacuation routes, or road conditions.',
+    '9. When no incidents are recorded, never imply the area is safe — unknown does not mean clear.',
+    '10. Never state that the system has confirmed the area is clear or safe.',
   ].join('\n');
 }
 
@@ -282,7 +394,7 @@ async function callOllama(
   }
 }
 
-// ── Fallback responses ───────────────────────────────────────────────────────
+// ── Fallback responses (Ollama unavailable) ───────────────────────────────────
 
 const FALLBACK: Record<'en' | 'es', string> = {
   en:
@@ -295,26 +407,56 @@ const FALLBACK: Record<'en' | 'es', string> = {
     'o llame al 911 si está en peligro inmediato.',
 };
 
-// ── Dispatch-fabrication redaction ───────────────────────────────────────────
+// ── Deterministic emergency response (bypasses Ollama) ───────────────────────
+//
+// When either the database confirms imminent proximity OR the user explicitly
+// reports being in danger, return a deterministic response without waiting for
+// Ollama. This ensures critical safety guidance is never gated on AI availability.
 
-// Matches phrases where the AI might incorrectly claim a driver has been sent.
-const DISPATCH_FABRICATION_PATTERN =
-  /dispatched?|driver.{0,40}(on (the )?way|en route|coming|arriving)|a driver (will|is|has)/gi;
+const DETERMINISTIC_EMERGENCY: Record<'en' | 'es', string> = {
+  en:
+    'Call 911 immediately if you or someone near you is in immediate danger. ' +
+    'Move away from the hazard if you can do so safely. ' +
+    'Do not wait for further instructions — follow the directions of local emergency services. ' +
+    'If you cannot evacuate, go to the highest floor or an interior room, close all doors and windows, and signal for help.',
+  es:
+    'Llame al 911 de inmediato si usted o alguien cercano está en peligro inmediato. ' +
+    'Aléjese del peligro si puede hacerlo de forma segura. ' +
+    'No espere más instrucciones — siga las indicaciones de los servicios de emergencia locales. ' +
+    'Si no puede evacuar, vaya al piso más alto o a una habitación interior, cierre puertas y ventanas, y pida ayuda.',
+};
+
+// ── Dispatch-fabrication redaction ───────────────────────────────────────────
+//
+// Belt-and-suspenders check on the AI output. The system prompt already forbids
+// dispatch claims; this regex catches any that slip through. It is intentionally
+// conservative to avoid redacting legitimate uses of these words.
+
+const DISPATCH_FABRICATION_PATTERNS: RegExp[] = [
+  /\b(a\s+)?driver\s+(has\s+been|is|will\s+be)\s+(dispatched?|sent|assigned|en\s+route|on\s+(the\s+)?way|coming|arriving)/gi,
+  /\bdispatched?\s+to\s+(your|the)\s+(location|address|home)/gi,
+  /\b(transport(ation)?\s+(is|has\s+been)\s+(confirmed?|arranged?|sent|dispatched?))\b/gi,
+  /\byour\s+(ride|transport|pickup)\s+(is\s+)?(on\s+(the\s+)?way|confirmed?|scheduled?|en\s+route)/gi,
+];
 
 const DISPATCH_REDACTION: Record<'en' | 'es', string> = {
-  en: '[transport status unavailable — use the request button in the app]',
+  en: '[transport status unavailable — use the request button in the application]',
   es: '[estado de transporte no disponible — use el botón de solicitud en la aplicación]',
 };
 
 function redactDispatchFabrication(text: string, lang: 'en' | 'es'): string {
-  return text.replace(DISPATCH_FABRICATION_PATTERN, DISPATCH_REDACTION[lang]);
+  let result = text;
+  for (const pattern of DISPATCH_FABRICATION_PATTERNS) {
+    result = result.replace(pattern, DISPATCH_REDACTION[lang]);
+  }
+  return result;
 }
 
-// ── Emergency escalation prepend ─────────────────────────────────────────────
+// ── Emergency escalation prefix ───────────────────────────────────────────────
 
 const EMERGENCY_PREPEND: Record<'en' | 'es', string> = {
-  en: '⚠️ Call 911 if you are in immediate danger. ',
-  es: '⚠️ Llame al 911 si está en peligro inmediato. ',
+  en: '⚠ Call 911 if you are in immediate danger. ',
+  es: '⚠ Llame al 911 si está en peligro inmediato. ',
 };
 
 // ── Suggested actions builder ────────────────────────────────────────────────
@@ -354,56 +496,126 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       pickupLat?: number;
       pickupLng?: number;
     };
-  }>('/', { schema: chatBodySchema }, async (request): Promise<ChatResponse> => {
+  }>('/', { schema: chatBodySchema }, async (request, reply): Promise<ChatResponse> => {
+    // ── Rate limiting ────────────────────────────────────────────────────────
+    const clientIp =
+      (request.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ??
+      request.socket?.remoteAddress ??
+      'unknown';
+
+    if (!checkRateLimit(clientIp)) {
+      return reply.status(429).send({ error: 'Too many requests. Please wait before trying again.' }) as never;
+    }
+
     const { lat, lng, message, lang = 'en' } = request.body;
     // Cap history at the last 10 turns to bound token usage.
     const history = (request.body.history ?? []).slice(-10);
 
-    // 1. Retrieve nearby active zones from the database (read-only).
-    const zoneRows = await fetchNearbyZones(lat, lng);
+    // ── 1. Retrieve nearby active zones (read-only) ──────────────────────────
+    let zoneRows: ZoneRow[];
+    try {
+      zoneRows = await fetchNearbyZones(lat, lng);
+    } catch (dbErr) {
+      console.error('[chat] Database query failed:', dbErr);
+      // Return a safe fallback without exposing DB internals.
+      const fallbackContext: ChatContext = {
+        nearbyZones: [],
+        emergencyEscalation: false,
+        coverageNote:
+          'Incident data is temporarily unavailable due to a database error. ' +
+          'Contact emergency services directly for current hazard information.',
+        dataFreshnessNote: null,
+        aiUnavailable: false,
+        firmsUnconfigured: !isFirmsConfigured(),
+      };
+      return {
+        reply: FALLBACK[lang],
+        context: fallbackContext,
+        suggestedActions: buildSuggestedActions([], lang),
+      };
+    }
+
     const nearbyZones = zoneRows.map(toZoneSummary);
 
-    // 2. Build deterministic context fields — these are set before Ollama is called
-    //    so emergency escalation is never gated on AI availability or AI output.
+    // ── 2. Build deterministic context fields ────────────────────────────────
+    //    These are computed before Ollama is called; emergency escalation is
+    //    never gated on AI availability.
     const imminentRadiusM = getImminentRadiusM();
-    const emergencyEscalation = nearbyZones.some((z) => z.distanceM <= imminentRadiusM);
+    const proximityEscalation = nearbyZones.some((z) => z.distanceM <= imminentRadiusM);
+    const selfReportedEmergency = detectSelfReportedEmergency(message);
+    const emergencyEscalation = proximityEscalation || selfReportedEmergency;
+
     const coverageNote = buildCoverageNote(lat, lng);
     const dataFreshnessNote = buildFreshnessNote(zoneRows);
+    const firmsConfigured = isFirmsConfigured();
 
     const context: ChatContext = {
       nearbyZones,
       emergencyEscalation,
       coverageNote,
       dataFreshnessNote,
+      firmsUnconfigured: !firmsConfigured,
     };
 
-    // 3. Derive suggested actions from DB state only — not from AI output.
+    // ── 3. Suggested actions (from DB state only — not from AI) ──────────────
     const suggestedActions = buildSuggestedActions(nearbyZones, lang);
 
-    // 4. Build system prompt grounded in verified zone data.
-    const systemPrompt = buildSystemPrompt(nearbyZones, lang);
+    // ── 4. Deterministic emergency path — skip Ollama entirely ───────────────
+    //    When the user reports immediate danger, return guidance immediately
+    //    without waiting for the LLM. Prepend the 911 directive.
+    if (selfReportedEmergency && !proximityEscalation) {
+      const deterministicReply = EMERGENCY_PREPEND[lang] + DETERMINISTIC_EMERGENCY[lang];
+      context.aiUnavailable = false;
 
-    // 5. Call Ollama. On any failure, return the pre-written fallback (HTTP 200).
+      // Privacy-safe log: no coordinates, no message content.
+      app.log.info(
+        {
+          lang,
+          nearbyZoneCount: nearbyZones.length,
+          emergencyEscalation: true,
+          escalationSource: 'self_report',
+          ollamaAvailable: 'bypassed',
+        },
+        '[chat] deterministic emergency response returned',
+      );
+
+      return { reply: deterministicReply, context, suggestedActions };
+    }
+
+    // ── 5. Build system prompt grounded in verified zone data ────────────────
+    const systemPrompt = buildSystemPrompt(nearbyZones, lang, firmsConfigured);
+
+    // ── 6. Call Ollama; on any failure return the pre-written fallback ────────
     const rawReply = await callOllama(systemPrompt, history, message);
+    const aiUnavailable = rawReply === null;
     let reply = rawReply ?? FALLBACK[lang];
 
-    // 6. Apply server-side guardrails regardless of AI output.
+    // ── 7. Server-side guardrails on the AI output ───────────────────────────
     reply = redactDispatchFabrication(reply, lang);
 
-    // 7. Prepend emergency escalation directive deterministically.
-    //    Fires based on DB data, not AI response, and not gated on Ollama availability.
+    // ── 8. Prepend emergency directive deterministically ─────────────────────
+    //    Fires based on DB proximity data, not on AI response content.
     if (emergencyEscalation) {
       reply = EMERGENCY_PREPEND[lang] + reply;
     }
 
+    context.aiUnavailable = aiUnavailable;
+
+    // ── Privacy-safe audit log ───────────────────────────────────────────────
+    //    No exact coordinates. No message content. No conversation history.
+    //    Only non-sensitive operational metrics.
     app.log.info(
       {
-        lat,
-        lng,
         lang,
         nearbyZoneCount: nearbyZones.length,
         emergencyEscalation,
-        ollamaAvailable: rawReply !== null,
+        escalationSource: emergencyEscalation
+          ? proximityEscalation
+            ? 'proximity'
+            : 'self_report'
+          : null,
+        ollamaAvailable: !aiUnavailable,
+        firmsConfigured,
       },
       '[chat] request handled',
     );

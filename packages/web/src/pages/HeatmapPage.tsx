@@ -5,6 +5,8 @@ import { useHeatmapStream } from '../hooks/useHeatmapStream';
 import AddressSearch from '../components/AddressSearch';
 import { useResidentView } from '../ResidentViewContext';
 import { useNavigate } from 'react-router-dom';
+import { ChatPanel, AssistanceCard } from '../components/ChatPanel';
+import { useChatbot, type Lang } from '../hooks/useChatbot';
 
 const MAP_CENTER: [number, number] = [34.05, -118.24];
 const IMMINENT_DISTANCE_M = 2000;
@@ -24,7 +26,6 @@ type Incident = {
   severity: string;
   source: string;
 };
-type ChatMessage = { id: number; sender: 'desk' | 'you'; text: string; time: string };
 
 function readResidentProfile(): ResidentProfile | null {
   try {
@@ -124,18 +125,6 @@ function zonePopupContent(incident: Incident, hasSelectedLocation: boolean): str
   );
 }
 
-function makeDeskMessage(incident: Incident, tier: 'evacuate' | 'advisory'): string {
-  const distance = formatDistance(incident.distanceM);
-  if (tier === 'evacuate') {
-    return `Your selected location is ${distance} from an active danger zone. Move away from the hazard if you can do so safely, and follow instructions from local emergency authorities. Do you need help understanding your options?`;
-  }
-  return `Your selected location is ${distance} from an active danger zone. Conditions may change. Keep monitoring official updates and be ready to leave if authorities advise it. What would you like to know?`;
-}
-
-function nowLabel(): string {
-  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
 export default function HeatmapPage() {
   const { data, status } = useHeatmapStream();
   const { residentView, endResidentView } = useResidentView();
@@ -146,8 +135,8 @@ export default function HeatmapPage() {
   });
   const [locationError, setLocationError] = useState('');
   const [locating, setLocating] = useState(false);
-  const [chatInput, setChatInput] = useState('');
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatPanelOpen, setChatPanelOpen] = useState(false);
+  const [chatLang, setChatLang] = useState<Lang>('en');
   const [focusedZoneId, setFocusedZoneId] = useState<string | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
@@ -173,7 +162,28 @@ export default function HeatmapPage() {
   const locationLayerRef = useRef<L.FeatureGroup | null>(null);
   const signupMarkerRef = useRef<L.CircleMarker | null>(null);
   const locationRef = useRef<Location | null>(location);
-  const chatBodyRef = useRef<HTMLDivElement>(null);
+
+  // ── Page-level chatbot state (single shared conversation) ───────────────────
+  const chatbot = useChatbot({
+    lat: location?.lat ?? null,
+    lng: location?.lng ?? null,
+    lang: chatLang,
+  });
+
+  // Reset conversation when selected location changes
+  const prevChatLatRef = useRef(location?.lat ?? null);
+  const prevChatLngRef = useRef(location?.lng ?? null);
+  useEffect(() => {
+    const newLat = location?.lat ?? null;
+    const newLng = location?.lng ?? null;
+    if (prevChatLatRef.current !== newLat || prevChatLngRef.current !== newLng) {
+      prevChatLatRef.current = newLat;
+      prevChatLngRef.current = newLng;
+      chatbot.resetConversation();
+    }
+  // chatbot.resetConversation is stable (useCallback with no deps)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location?.lat, location?.lng]);
 
   const reference = location ?? { lat: MAP_CENTER[0], lng: MAP_CENTER[1] };
   const incidents = useMemo<Incident[]>(() => {
@@ -205,8 +215,6 @@ export default function HeatmapPage() {
       : nearestIncident.distanceM <= APPROACHING_DISTANCE_M
         ? 'advisory'
         : null;
-  const conversationKey = riskTier && nearestIncident ? `${nearestIncident.id}:${riskTier}` : '';
-
   const totals = useMemo(() => {
     const gridFeatures = data?.grid.features ?? [];
     const count = (feature: GeoJSON.Feature, key: string) => {
@@ -389,25 +397,6 @@ export default function HeatmapPage() {
     }
   }, [data, incidents, location, focusedZoneId, mapReady]);
 
-  useEffect(() => {
-    if (!conversationKey || !nearestIncident || !riskTier) {
-      setChatMessages([]);
-      return;
-    }
-    setChatMessages([
-      {
-        id: Date.now(),
-        sender: 'desk',
-        text: makeDeskMessage(nearestIncident, riskTier),
-        time: nowLabel(),
-      },
-    ]);
-  }, [conversationKey]);
-
-  useEffect(() => {
-    chatBodyRef.current?.scrollTo({ top: chatBodyRef.current.scrollHeight, behavior: 'smooth' });
-  }, [chatMessages]);
-
   const applyLocation = useCallback(
     (source: Location['source'], lat: number, lng: number) => {
       if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
@@ -581,20 +570,6 @@ export default function HeatmapPage() {
     }
   };
 
-  const sendChatMessage = (text = chatInput) => {
-    const message = text.trim();
-    if (!message || !riskTier || !nearestIncident) return;
-    const reply = /transport|ride|pickup|evacuat/i.test(message)
-      ? 'This preview can show your proximity to the incident, but it does not submit a transport request. Follow local emergency guidance if you need help leaving.'
-      : 'I can show how close this location is to the reported incident. Keep checking official local alerts for current instructions.';
-    setChatMessages((current) => [
-      ...current,
-      { id: Date.now(), sender: 'you', text: message, time: nowLabel() },
-      { id: Date.now() + 1, sender: 'desk', text: reply, time: nowLabel() },
-    ]);
-    setChatInput('');
-  };
-
   const isNear = riskTier !== null;
   const connectionLabel = status === 'connected' ? 'ZONE FEED LIVE' : status === 'reconnecting' ? 'RECONNECTING' : 'CONNECTING';
   const sourceLabel = location?.source === 'registered' ? 'REGISTERED LOCATION' : location?.source === 'device' ? 'DEVICE LOCATION' : location?.source === 'test' ? 'TEST LOCATION' : location ? 'SELECTED LOCATION' : 'LOCATION NOT SET';
@@ -626,9 +601,10 @@ export default function HeatmapPage() {
             <p className="welcome-panel__eyebrow">DISASTERDISPATCH // COMMUNITY VIEW</p>
             {entryScreen === 'landing' && (
               <>
-                <h1 id="resident-entry-title">Know what’s happening near you.</h1>
+                <h1 id="resident-entry-title">Know what's happening near you.</h1>
                 <p className="welcome-panel__intro">DisasterDispatch shows nearby incidents and helps you understand your proximity to danger.</p>
                 <p className="welcome-panel__note">A simple local view to help you stay informed and find guidance.</p>
+                <AssistanceCard lang={chatLang} onOpenChat={() => setChatPanelOpen(true)} />
                 <button className="console-button console-button--primary welcome-panel__button" onClick={() => { setSignupError(''); setEntryScreen('signup'); }} type="button">Get started</button>
                 <button className="resident-debug-link" onClick={() => { setReturningError(''); setEntryScreen('returning'); }} type="button">DEBUG: already have an account?</button>
               </>
@@ -816,6 +792,7 @@ export default function HeatmapPage() {
           <div className="count-row count-row--safe"><span>HELPED</span><strong>{totals.helped.toLocaleString()}</strong></div>
         </section>
 
+        <AssistanceCard lang={chatLang} onOpenChat={() => setChatPanelOpen(true)} />
         <p className="map-reference">
           Map bands show distance from your selected location. Proximity estimates are informational;
           follow official emergency instructions.
@@ -878,38 +855,17 @@ export default function HeatmapPage() {
             </p>
             <p className="alert-card__note">This is a proximity estimate, not an official evacuation order. Follow instructions from local authorities.</p>
           </div>
-
           <div className="chat-heading">
-            <span>LIVE CHAT // SITUATION DESK</span>
-            <span className="mono-small">PREVIEW</span>
+            <span>AI ASSISTANT</span>
+            <button
+              className="console-button"
+              onClick={() => setChatPanelOpen(true)}
+              style={{ fontSize: '0.56rem', minHeight: '24px', padding: '0.2rem 0.4rem' }}
+              type="button"
+            >
+              OPEN CHAT ›
+            </button>
           </div>
-          <div className="chat-messages" ref={chatBodyRef} aria-live="polite" aria-label="Situation desk conversation">
-            {chatMessages.map((message) => (
-              <div className={`chat-message chat-message--${message.sender}`} key={message.id}>
-                <span className="chat-message__time">{message.time} // {message.sender === 'you' ? 'YOU' : 'SITUATION DESK'}</span>
-                <p>{message.text}</p>
-              </div>
-            ))}
-          </div>
-          <div className="chat-quick-replies">
-            <button onClick={() => sendChatMessage('What should I do?')}>What should I do?</button>
-            <button onClick={() => sendChatMessage('I need transport')}>I need transport</button>
-          </div>
-          <form
-            className="chat-compose"
-            onSubmit={(event) => {
-              event.preventDefault();
-              sendChatMessage();
-            }}
-          >
-            <input
-              aria-label="Message the situation desk"
-              onChange={(event) => setChatInput(event.target.value)}
-              placeholder="Type a reply…"
-              value={chatInput}
-            />
-            <button disabled={!chatInput.trim()} type="submit">SEND</button>
-          </form>
         </aside>
       )}
       {isNear && rightPanelCollapsed && (
@@ -922,6 +878,23 @@ export default function HeatmapPage() {
           ALERT <span aria-hidden="true">‹</span>
         </button>
       )}
+
+      {/* ChatPanel — always available, no entryScreen gate */}
+      <ChatPanel
+        chatbot={chatbot}
+        isOpen={chatPanelOpen}
+        lang={chatLang}
+        lat={location?.lat ?? null}
+        lng={location?.lng ?? null}
+        nearestIncidentDistanceM={nearestIncident?.distanceM}
+        nearestIncidentName={nearestIncident ? displayZoneName(nearestIncident) : undefined}
+        onClose={() => setChatPanelOpen(false)}
+        onLangChange={setChatLang}
+        onLocationSelect={(selLat, selLng) => applyLocation('manual', selLat, selLng)}
+        onOpen={() => setChatPanelOpen(true)}
+        residentId={residentProfile?.id ?? null}
+        riskTier={riskTier}
+      />
     </main>
   );
 }
