@@ -28,12 +28,13 @@ export async function syncFirms(): Promise<void> {
   const bbox = process.env['FIRMS_BOUNDING_BOX'];
   const frpThreshold = Number(process.env['FIRMS_IMMINENT_FRP_THRESHOLD'] ?? 50);
 
-  if (!apiKey || apiKey === 'your_firms_api_key_here') {
-    console.warn('[firms-sync] NASA_FIRMS_API_KEY not set — skipping live sync');
+  // Detect placeholder or missing configuration without attempting a network call.
+  if (!apiKey || apiKey === 'your_firms_api_key_here' || apiKey.trim() === '') {
+    console.warn('[firms-sync] NASA_FIRMS_API_KEY not configured — skipping live sync');
     return;
   }
-  if (!bbox) {
-    console.warn('[firms-sync] FIRMS_BOUNDING_BOX not set — skipping live sync');
+  if (!bbox || bbox.trim() === '') {
+    console.warn('[firms-sync] FIRMS_BOUNDING_BOX not configured — skipping live sync');
     return;
   }
 
@@ -80,7 +81,10 @@ export async function syncFirms(): Promise<void> {
     return;
   }
 
+  // Build a stable external_id from lat/lng rounded to 4 decimal places (~11 m
+  // resolution) so the same hotspot is not duplicated across poll cycles.
   let upserted = 0;
+  let reconfirmed = 0;
   for (const row of rows) {
     const lat = parseFloat(row.latitude);
     const lng = parseFloat(row.longitude);
@@ -89,21 +93,52 @@ export async function syncFirms(): Promise<void> {
 
     const severity: 'approaching' | 'imminent' = frp >= frpThreshold ? 'imminent' : 'approaching';
 
-    const { rows: result } = await db.query<{ id: string }>(
-      `INSERT INTO danger_zones (source, zone, severity, active)
+    // external_id: stable key for deduplication across poll cycles.
+    const externalId = `firms_${lat.toFixed(4)}_${lng.toFixed(4)}`;
+
+    // acq_date + acq_time from FIRMS CSV identify the original satellite pass.
+    // We store this as observed_at so freshness correctly reflects the actual
+    // observation time, not the moment we fetched it.
+    const firmsRow = row as FirmsRow & { acq_date?: string; acq_time?: string };
+    let observedAt: string | null = null;
+    if (firmsRow.acq_date && firmsRow.acq_time) {
+      // acq_time is a 4-digit HHMM string; convert to HH:MM for parsing.
+      const timeStr = firmsRow.acq_time.padStart(4, '0');
+      const isoStr = `${firmsRow.acq_date}T${timeStr.slice(0, 2)}:${timeStr.slice(2, 4)}:00Z`;
+      const parsed = new Date(isoStr);
+      if (!isNaN(parsed.getTime())) observedAt = isoStr;
+    }
+
+    const { rows: result } = await db.query<{ id: string; inserted: boolean }>(
+      `INSERT INTO danger_zones (source, zone, severity, active, external_id, observed_at)
        VALUES (
          'firms',
          ST_Buffer(ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $3)::geography,
          $4,
-         true
+         true,
+         $5,
+         COALESCE($6::timestamptz, NOW())
        )
-       ON CONFLICT DO NOTHING
-       RETURNING id`,
-      [lng, lat, BUFFER_METRES, severity],
+       ON CONFLICT (external_id) DO UPDATE SET
+         -- Update severity in case frp changed between polls.
+         severity    = EXCLUDED.severity,
+         -- Mark the zone active again if it was soft-deleted and re-detected.
+         active      = true,
+         -- updated_at tracks the last time this sync confirmed the zone.
+         updated_at  = NOW()
+         -- observed_at is intentionally NOT updated: it retains the original
+         -- satellite acquisition time so we do not misrepresent observation age.
+       RETURNING id,
+         (xmax = 0) AS inserted`,
+      [lng, lat, BUFFER_METRES, severity, externalId, observedAt],
     );
 
     if (result[0]) {
-      upserted++;
+      if (result[0].inserted) {
+        upserted++;
+      } else {
+        reconfirmed++;
+      }
       zoneEvents.emit('zone:changed', {
         id: result[0].id,
         severity,
@@ -112,7 +147,9 @@ export async function syncFirms(): Promise<void> {
     }
   }
 
-  console.log(`[firms-sync] Upserted ${upserted} hotspots from ${rows.length} FIRMS records`);
+  console.log(
+    `[firms-sync] ${upserted} new hotspots inserted, ${reconfirmed} existing zones re-confirmed from ${rows.length} FIRMS records`,
+  );
 }
 
 export function startFirmsPoller(intervalMs = 10 * 60 * 1000): void {

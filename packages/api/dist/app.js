@@ -12,6 +12,7 @@ import { dangerZonesRoutes, startFirmsPoller } from './services/firms-sync.js';
 import { MockSmsService } from './services/sms.js';
 import { startAlertEngine } from './services/alert-engine.js';
 import { heatmapRoutes } from './routes/heatmap.js';
+import { chatRoutes } from './routes/chat.js';
 import { broadcastKeepAlive } from './services/sse-broadcaster.js';
 const root = process.env['npm_config_local_prefix'] ?? resolve(process.cwd(), '..', '..');
 dotenv.config({ path: resolve(root, '.env') });
@@ -34,6 +35,7 @@ export async function buildApp() {
     await app.register(adminOverviewRoutes, { prefix: '/api/v1/admin/overview' });
     await app.register(smsWebhookRoutes, { prefix: '/webhooks/sms-inbound' });
     await app.register(heatmapRoutes, { prefix: '/api/v1/heatmap' });
+    await app.register(chatRoutes, { prefix: '/api/v1/chat' });
     // Start engines after server is ready
     app.addHook('onReady', async () => {
         startAlertEngine(sms);

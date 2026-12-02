@@ -85,9 +85,23 @@ const migrations: string[] = [
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
 
-  // 008 — resident's latest selected address or map label (safe for existing databases)
-  `ALTER TABLE residents ADD COLUMN IF NOT EXISTS location_label TEXT`,
+ 
+// 008 — resident's latest selected address or map label
+`ALTER TABLE residents ADD COLUMN IF NOT EXISTS location_label TEXT`,
+
+// 009 — original disaster observation timestamp
+`ALTER TABLE danger_zones
+ ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ`,
+
+// 010 — external incident identifier
+`ALTER TABLE danger_zones
+ ADD COLUMN IF NOT EXISTS external_id TEXT`,
+
+// 011 — prevent duplicate external incident records
+`CREATE UNIQUE INDEX IF NOT EXISTS danger_zones_external_id_unique
+ ON danger_zones (external_id)`,
 ];
+
 
 async function migrate() {
   const dbUrl = process.env['DATABASE_URL'];
