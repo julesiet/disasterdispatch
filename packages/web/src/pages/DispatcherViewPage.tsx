@@ -81,6 +81,39 @@ function distanceLabel(distanceM: number | null): string {
   return miles < 0.1 ? Math.round(distanceM) + ' m' : miles.toFixed(1) + ' mi';
 }
 
+function relativeLocationLabel(origin: Point, destination: Point): string {
+  const distanceM = metersBetween(origin, destination);
+  if (distanceM < 25) return 'AT DRIVER LOCATION';
+
+  const radians = Math.PI / 180;
+  const latitude1 = origin.lat * radians;
+  const latitude2 = destination.lat * radians;
+  const deltaLng = (destination.lng - origin.lng) * radians;
+  const y = Math.sin(deltaLng) * Math.cos(latitude2);
+  const x = Math.cos(latitude1) * Math.sin(latitude2) -
+    Math.sin(latitude1) * Math.cos(latitude2) * Math.cos(deltaLng);
+  const bearing = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  return `${distanceLabel(distanceM)} ${directions[Math.round(bearing / 45) % directions.length]}`;
+}
+
+function selectedDriverRequestStatus(
+  request: TransportRequest,
+  driver: Driver,
+  distanceM: number,
+  radiusM: number,
+): string {
+  if (request.status === 'assigned') {
+    return request.driver_id === driver.id ? 'ASSIGNED TO THIS DRIVER' : 'ASSIGNED TO ANOTHER DRIVER';
+  }
+  if (request.dispatch_status === 'pending') {
+    return request.latest_driver_id === driver.id ? 'OFFERED TO THIS DRIVER' : 'OFFERED TO ANOTHER DRIVER';
+  }
+  if (distanceM > radiusM) return 'OUTSIDE PICKUP RADIUS';
+  if (!driver.available) return 'DRIVER UNAVAILABLE';
+  return 'CAN PICK UP';
+}
+
 function registrationLabel(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -456,6 +489,18 @@ export default function DispatcherViewPage() {
     : selectedDriver
       ? dispatchLinks.filter((link) => link.driver?.id === selectedDriver.id)
       : [];
+  const selectedDriverRequests = selectedDriver && data
+    ? data.requests.map((request) => {
+      const pickup = { lat: Number(request.resident_lat), lng: Number(request.resident_lng) };
+      const distanceM = metersBetween(selectedDriver, pickup);
+      return {
+        request,
+        distanceM,
+        relativeLocation: relativeLocationLabel(selectedDriver, pickup),
+        status: selectedDriverRequestStatus(request, selectedDriver, distanceM, data.driver_request_radius_m),
+      };
+    }).sort((left, right) => left.distanceM - right.distanceM)
+    : [];
 
   const clearDrawing = () => {
     setDrawVertices([]);
@@ -684,7 +729,40 @@ export default function DispatcherViewPage() {
                 <p>STATUS · {selectedDriver.available ? 'AVAILABLE' : 'ON ASSIGNMENT'}</p>
                 <p>LOCATION · {Number(selectedDriver.lat).toFixed(5)}, {Number(selectedDriver.lng).toFixed(5)}</p>
                 <p>NEAREST USER · {distanceLabel(nearestResidentDistance(selectedDriver))}</p>
-                {selectedLinks.length > 0 && <div className="dispatcher-selected__links">{selectedLinks.map((link) => <span key={link.request.id}>{link.request.resident_name} · {link.status} · {distanceLabel(link.distanceM)}</span>)}</div>}
+                <div className="dispatcher-driver-requests">
+                  <div className="dispatcher-driver-requests__heading">
+                    ACTIVE REQUESTS <span>{selectedDriverRequests.length}</span>
+                  </div>
+                  {selectedDriverRequests.map(({ request, distanceM, relativeLocation, status }) => (
+                    <article
+                      className={'dispatcher-driver-request dispatcher-driver-request--' + status.toLowerCase().replace(/ /g, '-')}
+                      key={request.id}
+                    >
+                      <div className="dispatcher-driver-request__top">
+                        <strong>{request.resident_name}</strong>
+                        <span>{relativeLocation}</span>
+                      </div>
+                      <p>{status} · {distanceLabel(distanceM)} FROM DRIVER</p>
+                      <button
+                        onClick={() => {
+                          const map = mapRef.current;
+                          if (!map) return;
+                          map.flyTo(
+                            [Number(request.resident_lat), Number(request.resident_lng)],
+                            Math.max(map.getZoom(), 13),
+                            { animate: true, duration: 0.75, easeLinearity: 0.25 },
+                          );
+                        }}
+                        type="button"
+                      >
+                        FOCUS PICKUP LOCATION
+                      </button>
+                    </article>
+                  ))}
+                  {selectedDriverRequests.length === 0 && (
+                    <p className="dispatcher-driver-requests__empty">No active transport requests are currently in the queue.</p>
+                  )}
+                </div>
               </section>
             )}
             {selectedZone && (

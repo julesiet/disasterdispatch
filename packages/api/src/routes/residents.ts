@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db.js';
+import { startDispatchEngine } from '../services/dispatch-engine.js';
+import type { SmsService } from '../services/sms.js';
 import { pushHeatmapUpdate } from './heatmap.js';
 
 const phonePattern = '^\\+[1-9]\\d{1,14}$';
@@ -39,6 +41,24 @@ const lookupResidentSchema = {
     additionalProperties: false,
   },
 } as const;
+
+const transportRequestSchema = {
+  params: getResidentSchema.params,
+  body: {
+    type: 'object',
+    required: ['lat', 'lng'],
+    properties: {
+      lat: { type: 'number', minimum: -90, maximum: 90 },
+      lng: { type: 'number', minimum: -180, maximum: 180 },
+    },
+    additionalProperties: false,
+  },
+} as const;
+
+function configuredMeters(name: string, fallback: number): number {
+  const value = Number(process.env[name] ?? fallback);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
 
 export async function residentsRoutes(app: FastifyInstance) {
   // POST /api/v1/residents
@@ -92,6 +112,114 @@ export async function residentsRoutes(app: FastifyInstance) {
       return reply.status(404).send({ error: 'No resident matches that name and phone number.' });
     }
     return rows[0];
+  });
+
+  // Explicit local mock transport request from the resident safety chat.
+  app.post('/:id/transport-requests', { schema: transportRequestSchema }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { lat, lng } = request.body as { lat: number; lng: number };
+    const approachingRadiusM = configuredMeters('APPROACHING_RADIUS_M', 10_000);
+    const imminentRadiusM = configuredMeters('IMMINENT_RADIUS_M', 2_000);
+    const client = await db.connect();
+    let requestId = '';
+    let alreadyActive = false;
+
+    try {
+      await client.query('BEGIN');
+      const resident = await client.query('SELECT id FROM residents WHERE id = $1 FOR UPDATE', [id]);
+      if (resident.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return reply.status(404).send({ error: 'Resident profile not found.' });
+      }
+
+      const { rows: activeRequests } = await client.query<{ id: string }>(
+        `SELECT id
+         FROM transport_requests
+         WHERE resident_id = $1 AND status IN ('waiting', 'assigned')
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [id],
+      );
+
+      if (activeRequests[0]) {
+        requestId = activeRequests[0].id;
+        alreadyActive = true;
+      } else {
+        const { rows: nearbyZones } = await client.query<{ distance_m: number }>(
+          `SELECT ST_Distance(
+                    zone::geography,
+                    ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
+                  ) AS distance_m
+           FROM danger_zones
+           WHERE active = true
+             AND ST_DWithin(
+               zone::geography,
+               ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
+               $3
+             )
+           ORDER BY distance_m ASC
+           LIMIT 1`,
+          [lng, lat, approachingRadiusM],
+        );
+
+        if (!nearbyZones[0]) {
+          await client.query('ROLLBACK');
+          return reply.status(409).send({ error: 'Transport requests are available only near an active incident.' });
+        }
+
+        const tier = nearbyZones[0].distance_m <= imminentRadiusM ? 'imminent' : 'approaching';
+        const priority = tier === 'imminent' ? 1 : 2;
+        const { rows } = await client.query<{ id: string }>(
+          `INSERT INTO transport_requests (resident_id, tier, priority, pickup_location)
+           VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography)
+           RETURNING id`,
+          [id, tier, priority, lng, lat],
+        );
+        requestId = rows[0]!.id;
+      }
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    if (!alreadyActive) {
+      try {
+        await startDispatchEngine(app.sms as SmsService, requestId);
+      } catch (error) {
+        app.log.error(error, 'Could not send mock driver offer');
+      }
+      pushHeatmapUpdate().catch(() => null);
+    }
+
+    const { rows } = await db.query(
+      `SELECT tr.id, tr.tier, tr.status, tr.priority, tr.created_at,
+              ST_Y(COALESCE(tr.pickup_location, r.location)::geometry) AS pickup_lat,
+              ST_X(COALESCE(tr.pickup_location, r.location)::geometry) AS pickup_lng,
+              latest.status AS dispatch_status,
+              latest.driver_id,
+              d.name AS driver_name
+       FROM transport_requests tr
+       JOIN residents r ON r.id = tr.resident_id
+       LEFT JOIN LATERAL (
+         SELECT driver_id, status
+         FROM driver_dispatches
+         WHERE transport_request_id = tr.id
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) latest ON true
+       LEFT JOIN drivers d ON d.id = latest.driver_id
+       WHERE tr.id = $1`,
+      [requestId],
+    );
+
+    return reply.status(alreadyActive ? 200 : 201).send({
+      already_active: alreadyActive,
+      request: rows[0],
+    });
   });
 
   // GET /api/v1/residents/:id

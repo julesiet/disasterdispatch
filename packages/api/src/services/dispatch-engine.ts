@@ -21,7 +21,7 @@ export async function startDispatchEngine(
   }>(
     `SELECT tr.id, tr.resident_id, tr.status, tr.priority,
             r.name AS resident_name, r.phone AS resident_phone,
-            ST_AsText(r.location::geometry) AS resident_location
+            ST_AsText(COALESCE(tr.pickup_location, r.location)::geometry) AS resident_location
      FROM transport_requests tr
      JOIN residents r ON r.id = tr.resident_id
      WHERE tr.id = $1`,
@@ -37,7 +37,7 @@ export async function startDispatchEngine(
     ? configuredRadius
     : DEFAULT_DRIVER_RADIUS_M;
   const excludeClause = excludeDriverId ? `AND d.id != $3` : '';
-  const params: unknown[] = [tr.resident_id, radiusM];
+  const params: unknown[] = [transportRequestId, radiusM];
   if (excludeDriverId) params.push(excludeDriverId);
 
   const { rows: driverRows } = await db.query<{
@@ -46,12 +46,13 @@ export async function startDispatchEngine(
     phone: string;
   }>(
     `SELECT d.id, d.name, d.phone
-     FROM drivers d, residents r
-     WHERE r.id = $1
-       AND d.available = true
-       AND ST_DWithin(d.service_area, r.location, $2)
+     FROM drivers d
+     JOIN transport_requests tr ON tr.id = $1
+     JOIN residents r ON r.id = tr.resident_id
+     WHERE d.available = true
+       AND ST_DWithin(d.service_area, COALESCE(tr.pickup_location, r.location), $2)
        ${excludeClause}
-     ORDER BY ST_Distance(d.service_area, r.location) ASC
+     ORDER BY ST_Distance(d.service_area, COALESCE(tr.pickup_location, r.location)) ASC
      LIMIT 1`,
     params,
   );

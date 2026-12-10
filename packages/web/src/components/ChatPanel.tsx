@@ -13,7 +13,9 @@ export type ChatPanelProps = {
   briefingAcknowledged: boolean;
   onAcknowledgeBriefing: () => void;
   onStartOver: () => void;
-  /** Resident profile id — forwarded to future transport endpoint. */
+  /** Creates a local mock request and returns its confirmed queue status. */
+  onRequestTransport: () => Promise<string>;
+  /** Resident profile id used by the mock transport request. */
   residentId?: string | null | undefined;
   /** Language state — controlled externally by the live map. */
   lang: Lang;
@@ -179,13 +181,17 @@ export function ChatPanel({
   briefingAcknowledged,
   onAcknowledgeBriefing,
   onStartOver,
+  onRequestTransport,
   residentId,
   lang,
   onLangChange,
   chatbot,
 }: ChatPanelProps) {
-  const { messages, isLoading, error, sendMessage } = chatbot;
+  const { messages, isLoading, error, sendMessage, appendLocalExchange } = chatbot;
   const [input, setInput] = useState('');
+  const [transportSubmitting, setTransportSubmitting] = useState(false);
+  const [transportCompleted, setTransportCompleted] = useState(false);
+  const [transportError, setTransportError] = useState('');
   const chatBodyRef = useRef<HTMLDivElement>(null);
   const ui = UI[lang];
 
@@ -207,6 +213,31 @@ export function ChatPanel({
       await sendMessage(msg, visibleUserMessage ? { visibleUserMessage } : undefined);
     },
     [input, isLoading, sendMessage],
+  );
+
+  const handleSuggestedAction = useCallback(
+    async (type: 'offer_transport' | 'check_official_sources', label: string) => {
+      if (type !== 'offer_transport') {
+        await sendMessage(label);
+        return;
+      }
+      if (transportSubmitting || transportCompleted) return;
+
+      setTransportSubmitting(true);
+      setTransportError('');
+      try {
+        const reply = await onRequestTransport();
+        appendLocalExchange(label, reply);
+        setTransportCompleted(true);
+      } catch (caught) {
+        setTransportError(
+          caught instanceof Error ? caught.message : 'Could not submit the mock transport request.',
+        );
+      } finally {
+        setTransportSubmitting(false);
+      }
+    },
+    [appendLocalExchange, onRequestTransport, sendMessage, transportCompleted, transportSubmitting],
   );
 
   return (
@@ -291,7 +322,12 @@ export function ChatPanel({
               <button
                 aria-label={ui.newConv}
                 className="chat-window__icon-btn"
-                onClick={onStartOver}
+                disabled={transportSubmitting}
+                onClick={() => {
+                  setTransportCompleted(false);
+                  setTransportError('');
+                  onStartOver();
+                }}
                 title={ui.newConv}
                 type="button"
               >
@@ -351,11 +387,16 @@ export function ChatPanel({
                         {msg.suggestedActions.map((action) => (
                           <button
                             className={`chat-action-pill${action.type === 'offer_transport' ? ' chat-action-pill--transport' : ''}`}
+                            disabled={isLoading || transportSubmitting || (action.type === 'offer_transport' && transportCompleted)}
                             key={action.type}
-                            onClick={() => void sendMessage(action.label)}
+                            onClick={() => void handleSuggestedAction(action.type, action.label)}
                             type="button"
                           >
-                            {action.label}
+                            {action.type === 'offer_transport' && transportSubmitting
+                              ? lang === 'es'
+                                ? 'ENVIANDO…'
+                                : 'SENDING…'
+                              : action.label}
                           </button>
                         ))}
                       </div>
@@ -365,9 +406,9 @@ export function ChatPanel({
             })}
           </div>
 
-          {error && (
+          {(error || transportError) && (
             <div className="chat-error-bar" role="alert">
-              {error}
+              {transportError || error}
             </div>
           )}
 

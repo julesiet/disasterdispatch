@@ -596,6 +596,58 @@ export default function HeatmapPage() {
     : residentCoordinates;
   const selectedZone = nearestIncident;
 
+  const createMockTransportRequest = useCallback(async () => {
+    if (!residentProfile?.id) {
+      throw new Error(
+        chatLang === 'es'
+          ? 'Inicia sesión o regístrate para enviar una solicitud de transporte de prueba.'
+          : 'Sign in or register before sending a mock transport request.',
+      );
+    }
+    if (!location) {
+      throw new Error(chatLang === 'es' ? 'Primero selecciona tu ubicación.' : 'Set your location first.');
+    }
+
+    const response = await fetch(`/api/v1/residents/${encodeURIComponent(residentProfile.id)}/transport-requests`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ lat: location.lat, lng: location.lng }),
+    });
+    const result = await response.json() as {
+      already_active?: boolean;
+      request?: {
+        status: string;
+        dispatch_status: string | null;
+        driver_name: string | null;
+      };
+      error?: string;
+    };
+    if (!response.ok || !result.request) {
+      throw new Error(result.error ?? 'Could not submit the mock transport request.');
+    }
+
+    const driverMessage = result.request.driver_name
+      ? result.request.dispatch_status === 'accepted'
+        ? chatLang === 'es'
+          ? `${result.request.driver_name} aceptó la solicitud en la simulación local. Esto no confirma una recogida real.`
+          : `${result.request.driver_name} accepted the request in the local simulation. This does not confirm a real pickup.`
+        : chatLang === 'es'
+          ? `Se envió una oferta de recogida de prueba a ${result.request.driver_name}. La recogida no está confirmada hasta que acepte.`
+          : `A mock pickup offer was sent to ${result.request.driver_name}. Pickup is not confirmed until they accept.`
+      : chatLang === 'es'
+        ? 'La solicitud está en la cola local de transporte de prueba. No hay un conductor disponible dentro del radio de recogida ahora.'
+        : 'Your request is in the local mock dispatch queue. No available driver is within the pickup radius right now.';
+
+    if (result.already_active) {
+      return chatLang === 'es'
+        ? `Ya tienes una solicitud de transporte activa (estado: ${result.request.status}). ${driverMessage} Esto es una simulación; no se ha organizado un transporte real.`
+        : `You already have an active transport request (status: ${result.request.status}). ${driverMessage} This is a simulation; no real transport has been arranged.`;
+    }
+    return chatLang === 'es'
+      ? `Registré tu solicitud en la cola local de transporte de prueba. ${driverMessage} No se ha organizado un transporte real.`
+      : `I logged your request in the local mock transport queue. ${driverMessage} No real transport has been arranged.`;
+  }, [chatLang, location, residentProfile]);
+
   return (
     <main className={`incident-console${isNear ? ' has-resident-alert' : ''}${residentView ? ' is-resident-view' : ''}`}>
       {residentView && (
@@ -875,6 +927,7 @@ export default function HeatmapPage() {
           <ChatPanel
             briefingAcknowledged={acknowledgedBriefingKey === activeChatIncidentKey}
             chatbot={chatbot}
+            key={activeChatIncidentKey ?? 'resident-chat'}
             incidentDistanceM={selectedZone.distanceM}
             incidentName={displayZoneName(selectedZone)}
             incidentSeverity={selectedZone.severity}
@@ -886,6 +939,7 @@ export default function HeatmapPage() {
               );
             }}
             onLangChange={setChatLang}
+            onRequestTransport={createMockTransportRequest}
             onStartOver={() => {
               chatbot.resetConversation();
               setAcknowledgedBriefingKey(null);

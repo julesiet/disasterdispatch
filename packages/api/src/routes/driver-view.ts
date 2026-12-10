@@ -86,7 +86,7 @@ async function getAccessibleRequest(driverId: string, requestId: string) {
        LIMIT 1
      ) latest ON true
      WHERE tr.id = $2
-       AND ST_DWithin(d.service_area, r.location, $3)
+       AND ST_DWithin(d.service_area, COALESCE(tr.pickup_location, r.location), $3)
        AND (
          (tr.status = 'waiting' AND (latest.status IS DISTINCT FROM 'pending' OR latest.driver_id = d.id))
          OR (tr.status IN ('assigned', 'completed') AND (tr.driver_id = d.id OR latest.driver_id = d.id))
@@ -141,9 +141,9 @@ export async function driverViewRoutes(app: FastifyInstance): Promise<void> {
     const { rows: requests } = await db.query(
       `SELECT tr.id, tr.status, tr.tier, tr.priority, tr.created_at,
               r.id AS resident_id, r.name AS resident_name, r.phone AS resident_phone,
-              ST_Y(r.location::geometry) AS lat,
-              ST_X(r.location::geometry) AS lng,
-              ST_Distance(d.service_area, r.location)::int AS distance_m,
+              ST_Y(COALESCE(tr.pickup_location, r.location)::geometry) AS lat,
+              ST_X(COALESCE(tr.pickup_location, r.location)::geometry) AS lng,
+              ST_Distance(d.service_area, COALESCE(tr.pickup_location, r.location))::int AS distance_m,
               latest.status AS dispatch_status,
               (latest.driver_id = d.id AND latest.status = 'pending') AS pending_for_driver,
               (latest.driver_id = d.id AND latest.status = 'accepted') AS assigned_to_driver
@@ -157,7 +157,7 @@ export async function driverViewRoutes(app: FastifyInstance): Promise<void> {
          ORDER BY dd.created_at DESC
          LIMIT 1
        ) latest ON true
-       WHERE ST_DWithin(d.service_area, r.location, $2)
+       WHERE ST_DWithin(d.service_area, COALESCE(tr.pickup_location, r.location), $2)
          AND (
            tr.status = 'waiting'
            OR (tr.status IN ('assigned', 'completed')
@@ -220,7 +220,7 @@ export async function driverViewRoutes(app: FastifyInstance): Promise<void> {
          FROM transport_requests tr
          JOIN residents r ON r.id = tr.resident_id
          JOIN drivers d ON d.id = $1
-         WHERE tr.id = $2 AND ST_DWithin(d.service_area, r.location, $3)
+         WHERE tr.id = $2 AND ST_DWithin(d.service_area, COALESCE(tr.pickup_location, r.location), $3)
          FOR UPDATE OF tr, d`,
         [driverId, requestId, radiusM],
       );

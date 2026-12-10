@@ -100,6 +100,10 @@ const migrations: string[] = [
 // 011 — prevent duplicate external incident records
 `CREATE UNIQUE INDEX IF NOT EXISTS danger_zones_external_id_unique
  ON danger_zones (external_id)`,
+
+// 012 — preserve the location supplied with each transport request
+`ALTER TABLE transport_requests
+ ADD COLUMN IF NOT EXISTS pickup_location GEOGRAPHY(Point, 4326)`,
 ];
 
 

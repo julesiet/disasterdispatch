@@ -92,6 +92,7 @@ export type UseChatbotResult = {
    * call the backend — the caller may choose to show a location prompt instead.
    */
   sendMessage: (text: string, options?: { visibleUserMessage?: string }) => Promise<void>;
+  appendLocalExchange: (userText: string, assistantText: string) => void;
   resetConversation: () => void;
   lastContext: ChatContext | null;
   /** Whether the hook is currently waiting for a response */
@@ -199,6 +200,26 @@ export function useChatbot({ lat, lng, lang }: UseChatbotOptions): UseChatbotRes
     [lat, lng, lang, isLoading, messages],
   );
 
+  const appendLocalExchange = useCallback((userText: string, assistantText: string) => {
+    const time = nowLabel();
+    setMessages((prev) => {
+      const id = Math.max(Date.now(), ...prev.map((message) => message.id)) + 1;
+      const withUser = appendBounded(prev, {
+        id,
+        role: 'user',
+        text: userText,
+        time,
+      });
+      return appendBounded(withUser, {
+        id: id + 1,
+        role: 'assistant',
+        text: assistantText,
+        time,
+      });
+    });
+    setError(null);
+  }, []);
+
   const resetConversation = useCallback(() => {
     requestIdRef.current += 1;
     setMessages([]);
@@ -212,6 +233,7 @@ export function useChatbot({ lat, lng, lang }: UseChatbotOptions): UseChatbotRes
     isLoading,
     error,
     sendMessage,
+    appendLocalExchange,
     resetConversation,
     lastContext,
     canSend: !isLoading,
