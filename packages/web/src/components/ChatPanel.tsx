@@ -156,6 +156,18 @@ function fmtDist(m: number): string {
   return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
 }
 
+function AssistantMessage({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[\s\S]+?\*\*)/g);
+  return (
+    <p>
+      {parts.map((part, index) => {
+        const bold = /^\*\*([\s\S]+)\*\*$/.exec(part);
+        return bold ? <strong key={index}>{bold[1]}</strong> : part;
+      })}
+    </p>
+  );
+}
+
 // ── Sub-components ────────────────────────────────────────────────────────────
 
 function GraniteIcon({ size = 20 }: { size?: number }) {
@@ -366,8 +378,8 @@ export function ChatPanel({
               onAcknowledgeBriefing();
               const openingPrompt =
                 lang === 'es'
-                  ? 'Inicia esta conversación con un resumen breve, tranquilo y factual para una persona que acaba de aceptar un aviso de proximidad a un incidente. Usa solo los datos verificados del incidente cercano. Explica qué se reportó, la distancia cuando esté disponible, aclara que un incidente reportado no confirma una orden de evacuación y ofrece un próximo paso seguro. No afirmes que se solicitó o envió transporte.'
-                  : 'Start this conversation with a brief, calm, factual situation update for someone who has just acknowledged an incident proximity notice. Use only the verified nearby incident data. Explain what is reported, give the distance when available, clarify that a reported incident is not itself an evacuation order, and offer one safe next step. Do not claim that transport was requested or dispatched.';
+                  ? 'Inicia esta conversación con un resumen breve, tranquilo y factual para una persona que acaba de aceptar un aviso de proximidad a un incidente. Usa solo los datos verificados del incidente cercano. Explica qué se reportó, la distancia cuando esté disponible, aclara que un incidente reportado no confirma una orden de evacuación y ofrece un próximo paso seguro. Usa Markdown en negrita (**...**) solo para el hecho esencial confirmado y cualquier acción inmediata necesaria. Mantén las recomendaciones preventivas, estimaciones de distancia, incertidumbre y advertencias en texto normal. No afirmes que se solicitó o envió transporte.'
+                  : 'Start this conversation with a brief, calm, factual situation update for someone who has just acknowledged an incident proximity notice. Use only the verified nearby incident data. Explain what is reported, give the distance when available, clarify that a reported incident is not itself an evacuation order, and offer one safe next step. Use Markdown bold (**...**) only for the essential confirmed fact and any immediate required action. Keep advisory guidance, distance estimates, uncertainty, and caveats in regular text. Do not claim that transport was requested or dispatched.';
               void handleSend(openingPrompt, ui.acknowledge);
             }}
             type="button"
@@ -454,7 +466,11 @@ export function ChatPanel({
                   </div>
 
                   <div className="chat-bubble__body">
-                    <p>{msg.text}</p>
+                    {msg.role === 'assistant' ? (
+                      <AssistantMessage text={msg.text} />
+                    ) : (
+                      <p>{msg.text}</p>
+                    )}
                   </div>
 
                   {msg.role === 'assistant' &&

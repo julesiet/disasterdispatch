@@ -292,6 +292,7 @@ function buildSystemPrompt(
   zones: ZoneSummary[],
   lang: 'en' | 'es',
   firmsConfigured: boolean,
+  isInitialResponse: boolean,
 ): string {
   const langInstruction =
     lang === 'es' ? 'You MUST respond entirely in Spanish.' : 'Respond in English.';
@@ -341,6 +342,11 @@ function buildSystemPrompt(
     '8. Do not speculate about fire behavior, evacuation routes, or road conditions.',
     '9. When no incidents are recorded, never imply the area is safe — unknown does not mean clear.',
     '10. Never state that the system has confirmed the area is clear or safe.',
+    ...(isInitialResponse
+      ? [
+          'INITIAL RESPONSE FORMATTING: Use Markdown bold (**...**) only for the essential confirmed incident fact and any immediate action the resident should take. Keep advisory guidance, proximity estimates, uncertainty, sources, and caveats in regular text. Do not bold the whole response or bold advisory information.',
+        ]
+      : []),
   ].join('\n');
 }
 
@@ -400,11 +406,11 @@ const FALLBACK: Record<'en' | 'es', string> = {
   en:
     'The AI assistant is temporarily unavailable. ' +
     'For current emergency information, contact your local emergency management office ' +
-    'or call 911 if you are in immediate danger.',
+    'or **call 911 if you are in immediate danger**.',
   es:
     'El asistente de IA no está disponible en este momento. ' +
     'Para información de emergencias, contacte a su oficina local de gestión de emergencias ' +
-    'o llame al 911 si está en peligro inmediato.',
+    'o **llame al 911 si está en peligro inmediato**.',
 };
 
 // ── Deterministic emergency response (bypasses Ollama) ───────────────────────
@@ -415,12 +421,12 @@ const FALLBACK: Record<'en' | 'es', string> = {
 
 const DETERMINISTIC_EMERGENCY: Record<'en' | 'es', string> = {
   en:
-    'Call 911 immediately if you or someone near you is in immediate danger. ' +
+    '**Call 911 immediately if you or someone near you is in immediate danger.** ' +
     'Move away from the hazard if you can do so safely. ' +
     'Do not wait for further instructions — follow the directions of local emergency services. ' +
     'If you cannot evacuate, go to the highest floor or an interior room, close all doors and windows, and signal for help.',
   es:
-    'Llame al 911 de inmediato si usted o alguien cercano está en peligro inmediato. ' +
+    '**Llame al 911 de inmediato si usted o alguien cercano está en peligro inmediato.** ' +
     'Aléjese del peligro si puede hacerlo de forma segura. ' +
     'No espere más instrucciones — siga las indicaciones de los servicios de emergencia locales. ' +
     'Si no puede evacuar, vaya al piso más alto o a una habitación interior, cierre puertas y ventanas, y pida ayuda.',
@@ -455,8 +461,8 @@ function redactDispatchFabrication(text: string, lang: 'en' | 'es'): string {
 // ── Emergency escalation prefix ───────────────────────────────────────────────
 
 const EMERGENCY_PREPEND: Record<'en' | 'es', string> = {
-  en: '⚠ Call 911 if you are in immediate danger. ',
-  es: '⚠ Llame al 911 si está en peligro inmediato. ',
+  en: '**⚠ Call 911 if you are in immediate danger.** ',
+  es: '**⚠ Llame al 911 si está en peligro inmediato.** ',
 };
 
 // ── Suggested actions builder ────────────────────────────────────────────────
@@ -583,7 +589,7 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     }
 
     // ── 5. Build system prompt grounded in verified zone data ────────────────
-    const systemPrompt = buildSystemPrompt(nearbyZones, lang, firmsConfigured);
+    const systemPrompt = buildSystemPrompt(nearbyZones, lang, firmsConfigured, history.length === 0);
 
     // ── 6. Call Ollama; on any failure return the pre-written fallback ────────
     const rawReply = await callOllama(systemPrompt, history, message);
