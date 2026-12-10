@@ -12,6 +12,7 @@ const MAP_CENTER: [number, number] = [34.05, -118.24];
 const IMMINENT_DISTANCE_M = 2000;
 const APPROACHING_DISTANCE_M = 10000;
 const RESIDENT_SESSION_KEY = 'disasterdispatch.liveResident';
+const BRIEFING_SESSION_PREFIX = 'disasterdispatch.briefing.';
 
 type Location = { lat: number; lng: number; source: 'manual' | 'device' | 'test' | 'registered' };
 type ResidentProfile = { id: string; name: string; firstName: string; lastName: string; phone: string; lat: number; lng: number; created_at: string; location_label?: string | null };
@@ -63,6 +64,14 @@ function readSavedLocation(residentId: string): Location | null {
       return { lat: saved.lat, lng: saved.lng, source: saved.source };
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+function readAcknowledgedBriefing(residentId: string): string | null {
+  try {
+    return window.sessionStorage.getItem(`${BRIEFING_SESSION_PREFIX}${residentId}`);
   } catch {
     return null;
   }
@@ -226,7 +235,9 @@ export default function HeatmapPage() {
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
   const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
-  const [acknowledgedBriefingKey, setAcknowledgedBriefingKey] = useState<string | null>(null);
+  const [acknowledgedBriefingKey, setAcknowledgedBriefingKey] = useState<string | null>(() =>
+    readAcknowledgedBriefing(residentView?.resident.id ?? readResidentProfile()?.id ?? 'guest'),
+  );
   const [residentProfile, setResidentProfile] = useState<ResidentProfile | null>(() => residentView?.resident ?? readResidentProfile());
   const [entryScreen, setEntryScreen] = useState<EntryScreen>(() => residentView || readResidentProfile() ? 'map' : 'landing');
   const [firstName, setFirstName] = useState('');
@@ -254,6 +265,11 @@ export default function HeatmapPage() {
   } | null>(null);
   const residentTransportFetchSequenceRef = useRef(0);
   const chatStorageKey = `disasterdispatch.chat.${residentProfile?.id ?? residentView?.resident.id ?? 'guest'}`;
+
+  useEffect(() => {
+    const residentId = residentProfile?.id ?? residentView?.resident.id ?? 'guest';
+    setAcknowledgedBriefingKey(readAcknowledgedBriefing(residentId));
+  }, [chatStorageKey]);
 
   // ── Page-level chatbot state (single shared conversation) ───────────────────
   const chatbot = useChatbot({
@@ -1129,9 +1145,14 @@ export default function HeatmapPage() {
             incidentSource={selectedZone.source}
             lang={chatLang}
             onAcknowledgeBriefing={() => {
-              setAcknowledgedBriefingKey(
-                `${selectedZone.id}:${riskTier}:${location?.lat ?? ''}:${location?.lng ?? ''}`,
-              );
+              const briefingKey = `${selectedZone.id}:${riskTier}:${location?.lat ?? ''}:${location?.lng ?? ''}`;
+              setAcknowledgedBriefingKey(briefingKey);
+              const residentId = residentProfile?.id ?? residentView?.resident.id ?? 'guest';
+              try {
+                window.sessionStorage.setItem(`${BRIEFING_SESSION_PREFIX}${residentId}`, briefingKey);
+              } catch {
+                // Keep the current acknowledgement in memory if storage is unavailable.
+              }
             }}
             onLangChange={setChatLang}
             onRequestTransport={createMockTransportRequest}
