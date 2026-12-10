@@ -140,6 +140,8 @@ export default function HeatmapPage() {
   const [mapReady, setMapReady] = useState(false);
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
+  const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
+  const [acknowledgedBriefingKey, setAcknowledgedBriefingKey] = useState<string | null>(null);
   const [residentProfile, setResidentProfile] = useState<ResidentProfile | null>(() => residentView?.resident ?? readResidentProfile());
   const [entryScreen, setEntryScreen] = useState<EntryScreen>(() => residentView || readResidentProfile() ? 'map' : 'landing');
   const [firstName, setFirstName] = useState('');
@@ -214,13 +216,20 @@ export default function HeatmapPage() {
       : nearestIncident.distanceM <= APPROACHING_DISTANCE_M
         ? 'advisory'
         : null;
-  const activeChatIncidentId = riskTier ? nearestIncident?.id ?? null : null;
-  const previousChatIncidentIdRef = useRef<string | null>(null);
+  const activeChatIncidentKey = riskTier && nearestIncident
+    ? `${nearestIncident.id}:${riskTier}:${location?.lat ?? ''}:${location?.lng ?? ''}`
+    : null;
+  const previousChatIncidentKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (previousChatIncidentIdRef.current === activeChatIncidentId) return;
-    previousChatIncidentIdRef.current = activeChatIncidentId;
+    if (previousChatIncidentKeyRef.current === activeChatIncidentKey) return;
+    previousChatIncidentKeyRef.current = activeChatIncidentKey;
+    setAcknowledgedBriefingKey(null);
+    if (activeChatIncidentKey) {
+      setRightPanelCollapsed(false);
+      setRightPanelExpanded(false);
+    }
     chatbot.resetConversation();
-  }, [activeChatIncidentId, chatbot.resetConversation]);
+  }, [activeChatIncidentKey, chatbot.resetConversation]);
 
   const totals = useMemo(() => {
     const gridFeatures = data?.grid.features ?? [];
@@ -832,38 +841,55 @@ export default function HeatmapPage() {
       </section>
 
       {isNear && selectedZone && riskTier && !rightPanelCollapsed && (
-        <aside className="resident-desk" aria-label="Resident alert and transport desk">
+        <aside
+          className={`resident-desk${rightPanelExpanded ? ' is-expanded' : ''}`}
+          aria-label="Resident alert and safety conversation"
+        >
           <div className="resident-desk__heading">
-            <span>resident alert // transport desk</span>
+            <span>resident alert // safety desk</span>
             <div className="resident-desk__heading-actions">
-              <span className="mono-small">{riskTier === 'evacuate' ? 'SMS TIER 1' : 'SMS TIER 2'}</span>
+              <span className="mono-small">{riskTier === 'evacuate' ? 'IMMEDIATE' : 'ADVISORY'}</span>
+              <button
+                aria-label={rightPanelExpanded ? 'Reduce alert panel width' : 'Expand alert panel'}
+                aria-pressed={rightPanelExpanded}
+                className="panel-collapse-button resident-desk__expand-button"
+                onClick={() => setRightPanelExpanded((expanded) => !expanded)}
+                title={rightPanelExpanded ? 'Reduce panel width' : 'Expand panel width'}
+                type="button"
+              >
+                {rightPanelExpanded ? '↙' : '↗'}
+              </button>
               <button
                 aria-label="Collapse resident alert panel"
                 className="panel-collapse-button"
-                onClick={() => setRightPanelCollapsed(true)}
+                onClick={() => {
+                  setRightPanelCollapsed(true);
+                  setRightPanelExpanded(false);
+                }}
                 type="button"
               >
                 ›
               </button>
             </div>
           </div>
-          <div className={`alert-card${riskTier === 'evacuate' ? ' alert-card--urgent' : ' alert-card--advisory'}`}>
-            <div className="alert-card__eyebrow">
-              {riskTier === 'evacuate' ? 'IMMEDIATE PROXIMITY ALERT' : 'ADVISORY — NEARBY INCIDENT'}
-            </div>
-            <h2>{riskTier === 'evacuate' ? 'You are close to danger.' : 'An incident is nearby.'}</h2>
-            <p>
-              {displayZoneName(selectedZone)} is approximately <strong>{formatDistance(selectedZone.distanceM)}</strong> from your selected location.
-              {riskTier === 'evacuate'
-                ? ' Move away from the hazard if you can do so safely.'
-                : ' Stay alert and be ready to follow local guidance.'}
-            </p>
-            <p className="alert-card__note">This is a proximity estimate, not an official evacuation order. Follow instructions from local authorities.</p>
-          </div>
           <ChatPanel
+            briefingAcknowledged={acknowledgedBriefingKey === activeChatIncidentKey}
             chatbot={chatbot}
+            incidentDistanceM={selectedZone.distanceM}
+            incidentName={displayZoneName(selectedZone)}
+            incidentSeverity={selectedZone.severity}
+            incidentSource={selectedZone.source}
             lang={chatLang}
+            onAcknowledgeBriefing={() => {
+              setAcknowledgedBriefingKey(
+                `${selectedZone.id}:${riskTier}:${location?.lat ?? ''}:${location?.lng ?? ''}`,
+              );
+            }}
             onLangChange={setChatLang}
+            onStartOver={() => {
+              chatbot.resetConversation();
+              setAcknowledgedBriefingKey(null);
+            }}
             residentId={residentProfile?.id ?? null}
             riskTier={riskTier}
           />

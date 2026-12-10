@@ -1,16 +1,18 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import {
-  type Lang,
-  type ZoneSummary,
-  type ChatContext,
-  type UseChatbotResult,
-} from '../hooks/useChatbot';
+import { type Lang, type UseChatbotResult } from '../hooks/useChatbot';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export type ChatPanelProps = {
   /** This panel only renders while a location is near an active incident. */
   riskTier: 'evacuate' | 'advisory' | null;
+  incidentName: string;
+  incidentDistanceM: number;
+  incidentSeverity: string;
+  incidentSource: string;
+  briefingAcknowledged: boolean;
+  onAcknowledgeBriefing: () => void;
+  onStartOver: () => void;
   /** Resident profile id — forwarded to future transport endpoint. */
   residentId?: string | null | undefined;
   /** Language state — controlled externally by the live map. */
@@ -38,97 +40,90 @@ const UI: Record<
     panelLabel: string;
     title: string;
     subtitle: string;
+    briefingEyebrow: string;
+    urgentBriefingTitle: string;
+    advisoryBriefingTitle: string;
+    incidentLabel: string;
+    distanceLabel: string;
+    statusLabel: string;
+    sourceLabel: string;
+    urgentGuidance: string;
+    advisoryGuidance: string;
+    briefingNote: string;
+    acknowledge: string;
     switchLang: string;
     newConv: string;
-    emsNotice: string;
     convLabel: string;
     emptyState: string;
     sessionHint: string;
     you: string;
     desk: string;
-    verifiedZones: (n: number) => string;
-    moreZones: (n: number) => string;
-    escalation: string;
     inputPlaceholder: string;
     sendBtn: string;
     sendingBtn: string;
-    disclaimer: string;
     quickLabel: string;
-    severity: string;
-    distance: string;
-    source: string;
-    dataAge: string;
-    severityLabel: (s: 'approaching' | 'imminent') => string;
-    fresh: string;
-    simulated: string;
-    coveragePrefix: string;
-    freshnessPrefix: string;
   }
 > = {
   en: {
     panelLabel: 'Nearby incident AI assistant',
     title: 'AI Safety Assistant',
     subtitle: 'NEARBY INCIDENT GUIDANCE',
+    briefingEyebrow: 'SITUATION BRIEFING',
+    urgentBriefingTitle: 'An active incident is very close to your location.',
+    advisoryBriefingTitle: 'An active incident is near your location.',
+    incidentLabel: 'INCIDENT',
+    distanceLabel: 'DISTANCE FROM YOU',
+    statusLabel: 'REPORTED STATUS',
+    sourceLabel: 'SOURCE',
+    urgentGuidance:
+      'Move away from the hazard if you can do so safely. Follow instructions from local authorities.',
+    advisoryGuidance: 'Stay alert and be ready to follow local guidance if conditions change.',
+    briefingNote:
+      'Incident reports may be incomplete or change quickly. This is a proximity estimate, not an official evacuation order. Follow local authorities; call 911 if you are in immediate danger.',
+    acknowledge: 'I understand',
     switchLang: 'Switch to Spanish (ES)',
     newConv: 'New conversation',
-    emsNotice: 'In an emergency, call 911. This assistant does not replace emergency services.',
     convLabel: 'Conversation',
     emptyState:
       'I can help explain this nearby incident and suggest practical next steps. What would you like to know?',
     sessionHint: 'Resident session active.',
     you: 'YOU',
     desk: 'AI ASSISTANT',
-    verifiedZones: (n) => `VERIFIED NEARBY ZONES (${n})`,
-    moreZones: (n) => `+${n} more zone(s)`,
-    escalation: 'EMERGENCY ALERT — Call 911 if you are in immediate danger.',
     inputPlaceholder: 'Ask the AI Assistant…',
     sendBtn: 'SEND',
     sendingBtn: '…',
-    disclaimer:
-      'Disaster data limited to the configured monitoring area. Distances are estimates. Absence of reported incidents does not confirm safety.',
     quickLabel: 'Quick actions',
-    severity: 'SEVERITY',
-    distance: 'DISTANCE',
-    source: 'SOURCE',
-    dataAge: 'DATA AGE',
-    severityLabel: (s) => s,
-    fresh: 'FRESH',
-    simulated: 'SIMULATED',
-    coveragePrefix: '⚠ ',
-    freshnessPrefix: '🕐 ',
   },
   es: {
     panelLabel: 'Asistente de IA para incidentes cercanos',
     title: 'Asistente de seguridad IA',
     subtitle: 'ORIENTACIÓN SOBRE EL INCIDENTE CERCANO',
+    briefingEyebrow: 'RESUMEN DE LA SITUACIÓN',
+    urgentBriefingTitle: 'Hay un incidente activo muy cerca de tu ubicación.',
+    advisoryBriefingTitle: 'Hay un incidente activo cerca de tu ubicación.',
+    incidentLabel: 'INCIDENTE',
+    distanceLabel: 'DISTANCIA DESDE TU UBICACIÓN',
+    statusLabel: 'ESTADO REPORTADO',
+    sourceLabel: 'FUENTE',
+    urgentGuidance:
+      'Aléjate del peligro si puedes hacerlo con seguridad. Sigue las instrucciones de las autoridades locales.',
+    advisoryGuidance:
+      'Mantente alerta y prepárate para seguir las indicaciones locales si las condiciones cambian.',
+    briefingNote:
+      'Los reportes pueden estar incompletos o cambiar rápidamente. Esta es una estimación de proximidad, no una orden oficial de evacuación. Sigue a las autoridades locales; llama al 911 si estás en peligro inmediato.',
+    acknowledge: 'Entiendo',
     switchLang: 'Switch to English (EN)',
     newConv: 'Nueva conversación',
-    emsNotice:
-      'En emergencia, llame al 911. Este asistente no reemplaza los servicios de emergencia.',
     convLabel: 'Conversación',
     emptyState:
       'Puedo explicar este incidente cercano y sugerir pasos prácticos. ¿Qué te gustaría saber?',
     sessionHint: 'Sesión de residente activa.',
     you: 'TÚ',
     desk: 'ASISTENTE IA',
-    verifiedZones: (n) => `ZONAS VERIFICADAS CERCANAS (${n})`,
-    moreZones: (n) => `+${n} zona(s) más`,
-    escalation: 'ALERTA DE EMERGENCIA — Llame al 911 si está en peligro inmediato.',
     inputPlaceholder: 'Pregunta al asistente…',
     sendBtn: 'ENVIAR',
     sendingBtn: '…',
-    disclaimer:
-      'Datos limitados al área monitoreada. Las distancias son estimadas. La ausencia de incidentes reportados no confirma seguridad.',
     quickLabel: 'Acciones rápidas',
-    severity: 'GRAVEDAD',
-    distance: 'DISTANCIA',
-    source: 'FUENTE',
-    dataAge: 'ANTIGÜEDAD',
-    severityLabel: (s) => (s === 'imminent' ? 'inminente' : 'aproximándose'),
-    fresh: 'RECIENTE',
-    simulated: 'SIMULADO',
-    coveragePrefix: '⚠ ',
-    freshnessPrefix: '🕐 ',
   },
 };
 
@@ -173,83 +168,23 @@ function TypingDots({ lang }: { lang: Lang }) {
   );
 }
 
-function ZoneFactCard({ zone, ui }: { zone: ZoneSummary; ui: (typeof UI)['en'] }) {
-  const isSimulated = zone.source === 'admin';
-  return (
-    <div className={`chat-zone-card chat-zone-card--${zone.severity}`}>
-      <div className="chat-zone-card__row">
-        <span className="chat-zone-card__label">{ui.severity}</span>
-        <span className={`chat-zone-card__value chat-zone-card__value--${zone.severity}`}>
-          {ui.severityLabel(zone.severity).toUpperCase()}
-        </span>
-      </div>
-      <div className="chat-zone-card__row">
-        <span className="chat-zone-card__label">{ui.distance}</span>
-        <span className="chat-zone-card__value">{fmtDist(zone.distanceM)}</span>
-      </div>
-      <div className="chat-zone-card__row">
-        <span className="chat-zone-card__label">{ui.source}</span>
-        <span
-          className={`chat-zone-card__value${isSimulated ? ' chat-zone-card__value--sim' : ''}`}
-        >
-          {isSimulated ? ui.simulated : 'NASA FIRMS'}
-        </span>
-      </div>
-      <div className="chat-zone-card__row">
-        <span className="chat-zone-card__label">{ui.dataAge}</span>
-        <span className="chat-zone-card__value">
-          {zone.ageHours < 1 ? ui.fresh : `${zone.ageHours.toFixed(1)}h`}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function ContextBlock({ context, ui }: { context: ChatContext; ui: (typeof UI)['en'] }) {
-  const { nearbyZones, emergencyEscalation, coverageNote, dataFreshnessNote } = context;
-  return (
-    <div className="chat-context-block">
-      {emergencyEscalation && (
-        <div className="chat-escalation-banner" role="alert">
-          <span aria-hidden="true">⚠</span>
-          <span>{ui.escalation}</span>
-        </div>
-      )}
-      {nearbyZones.length > 0 && (
-        <div className="chat-context-block__zones">
-          <div className="chat-context-block__label">{ui.verifiedZones(nearbyZones.length)}</div>
-          {nearbyZones.slice(0, 3).map((zone) => (
-            <ZoneFactCard key={zone.id} ui={ui} zone={zone} />
-          ))}
-          {nearbyZones.length > 3 && (
-            <div className="chat-context-block__more">{ui.moreZones(nearbyZones.length - 3)}</div>
-          )}
-        </div>
-      )}
-      {(coverageNote ?? dataFreshnessNote) && (
-        <div className="chat-context-block__notes">
-          {coverageNote && (
-            <p className="chat-coverage-note">
-              {ui.coveragePrefix}
-              {coverageNote}
-            </p>
-          )}
-          {dataFreshnessNote && (
-            <p className="chat-freshness-note">
-              {ui.freshnessPrefix}
-              {dataFreshnessNote}
-            </p>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── Main Component ────────────────────────────────────────────────────────────
 
-export function ChatPanel({ riskTier, residentId, lang, onLangChange, chatbot }: ChatPanelProps) {
-  const { messages, isLoading, error, sendMessage, resetConversation } = chatbot;
+export function ChatPanel({
+  riskTier,
+  incidentName,
+  incidentDistanceM,
+  incidentSeverity,
+  incidentSource,
+  briefingAcknowledged,
+  onAcknowledgeBriefing,
+  onStartOver,
+  residentId,
+  lang,
+  onLangChange,
+  chatbot,
+}: ChatPanelProps) {
+  const { messages, isLoading, error, sendMessage } = chatbot;
   const [input, setInput] = useState('');
   const chatBodyRef = useRef<HTMLDivElement>(null);
   const ui = UI[lang];
@@ -262,15 +197,14 @@ export function ChatPanel({ riskTier, residentId, lang, onLangChange, chatbot }:
 
   const handleLangToggle = useCallback(() => {
     onLangChange(lang === 'en' ? 'es' : 'en');
-    resetConversation();
-  }, [lang, onLangChange, resetConversation]);
+  }, [lang, onLangChange]);
 
   const handleSend = useCallback(
-    async (text?: string) => {
+    async (text?: string, visibleUserMessage?: string) => {
       const msg = (text ?? input).trim();
       if (!msg || isLoading) return;
       setInput('');
-      await sendMessage(msg);
+      await sendMessage(msg, visibleUserMessage ? { visibleUserMessage } : undefined);
     },
     [input, isLoading, sendMessage],
   );
@@ -282,152 +216,200 @@ export function ChatPanel({ riskTier, residentId, lang, onLangChange, chatbot }:
         'resident-assistant',
         riskTier === 'evacuate' ? 'resident-assistant--urgent' : '',
         riskTier === 'advisory' ? 'resident-assistant--advisory' : '',
+        briefingAcknowledged ? '' : 'resident-assistant--briefing',
       ]
         .filter(Boolean)
         .join(' ')}
       role="region"
     >
-      <div className="resident-assistant__header">
-        <div className="resident-assistant__identity">
-          <GraniteIcon size={18} />
-          <div className="chat-window__title-group">
-            <span className="chat-window__title">{ui.title}</span>
-            <span className="chat-window__subtitle">{ui.subtitle}</span>
-          </div>
-        </div>
-        <div className="chat-window__header-actions">
-          <button
-            aria-label={ui.switchLang}
-            className="chat-lang-toggle"
-            onClick={handleLangToggle}
-            type="button"
-          >
-            {lang === 'es' ? 'EN' : 'ES'}
-          </button>
-          <button
-            aria-label={ui.newConv}
-            className="chat-window__icon-btn"
-            onClick={resetConversation}
-            title={ui.newConv}
-            type="button"
-          >
-            ↺
-          </button>
-        </div>
-      </div>
-
-      <div className="resident-assistant__notice" role="note">
-        {ui.emsNotice}
-      </div>
-
-      <div
-        aria-label={ui.convLabel}
-        aria-live="polite"
-        className="chat-window__messages resident-assistant__messages"
-        ref={chatBodyRef}
-      >
-        {messages.length === 0 && (
-          <div className="chat-window__empty">
-            <p>{ui.emptyState}</p>
-            {residentId && <p className="chat-window__session-hint">{ui.sessionHint}</p>}
-          </div>
-        )}
-
-        {messages.map((msg) => {
-          if (msg.isTyping) {
-            return (
-              <div className="chat-bubble chat-bubble--assistant" key={msg.id}>
-                <div className="chat-bubble__meta">
-                  <span className="chat-bubble__sender">{ui.desk}</span>
-                  <span className="chat-bubble__time">{msg.time}</span>
-                </div>
-                <div className="chat-bubble__body">
-                  <TypingDots lang={lang} />
-                </div>
-              </div>
-            );
-          }
-
-          return (
-            <div
-              className={`chat-bubble chat-bubble--${msg.role === 'user' ? 'user' : 'assistant'}`}
-              key={msg.id}
-            >
-              <div className="chat-bubble__meta">
-                <span className="chat-bubble__sender">
-                  {msg.role === 'user' ? ui.you : ui.desk}
-                </span>
-                <span className="chat-bubble__time">{msg.time}</span>
-              </div>
-
-              {msg.role === 'assistant' && msg.context && (
-                <ContextBlock context={msg.context} ui={ui} />
-              )}
-
-              <div className="chat-bubble__body">
-                <p>{msg.text}</p>
-              </div>
-
-              {msg.role === 'assistant' && msg.suggestedActions && msg.suggestedActions.length > 0 && (
-                <div className="chat-suggested-actions">
-                  {msg.suggestedActions.map((action) => (
-                    <button
-                      className={`chat-action-pill${action.type === 'offer_transport' ? ' chat-action-pill--transport' : ''}`}
-                      key={action.type}
-                      onClick={() => void sendMessage(action.label)}
-                      type="button"
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+      {!briefingAcknowledged ? (
+        <div className="resident-briefing" role="alert">
+          <p className="resident-briefing__eyebrow">{ui.briefingEyebrow}</p>
+          <h2>{riskTier === 'evacuate' ? ui.urgentBriefingTitle : ui.advisoryBriefingTitle}</h2>
+          <dl className="resident-briefing__facts">
+            <div>
+              <dt>{ui.incidentLabel}</dt>
+              <dd>{incidentName}</dd>
             </div>
-          );
-        })}
-      </div>
-
-      {error && <div className="chat-error-bar" role="alert">{error}</div>}
-
-      {messages.length === 0 && (
-        <div aria-label={ui.quickLabel} className="chat-quick-actions">
-          {QUICK_ACTIONS[lang].map((label) => (
-            <button
-              className="chat-quick-action-btn"
-              disabled={isLoading}
-              key={label}
-              onClick={() => void handleSend(label)}
-              type="button"
-            >
-              {label}
-            </button>
-          ))}
+            <div>
+              <dt>{ui.distanceLabel}</dt>
+              <dd>{fmtDist(incidentDistanceM)}</dd>
+            </div>
+            <div>
+              <dt>{ui.statusLabel}</dt>
+              <dd>{incidentSeverity.toUpperCase()}</dd>
+            </div>
+            <div>
+              <dt>{ui.sourceLabel}</dt>
+              <dd>
+                {incidentSource === 'firms'
+                  ? 'NASA FIRMS'
+                  : lang === 'es'
+                    ? 'REPORTE MANUAL / DE PRUEBA'
+                    : 'MANUAL / TEST REPORT'}
+              </dd>
+            </div>
+          </dl>
+          <p className="resident-briefing__guidance">
+            {riskTier === 'evacuate' ? ui.urgentGuidance : ui.advisoryGuidance}
+          </p>
+          <p className="resident-briefing__note">{ui.briefingNote}</p>
+          <button
+            className="resident-briefing__acknowledge"
+            onClick={() => {
+              onAcknowledgeBriefing();
+              const openingPrompt =
+                lang === 'es'
+                  ? 'Inicia esta conversación con un resumen breve, tranquilo y factual para una persona que acaba de aceptar un aviso de proximidad a un incidente. Usa solo los datos verificados del incidente cercano. Explica qué se reportó, la distancia cuando esté disponible, aclara que un incidente reportado no confirma una orden de evacuación y ofrece un próximo paso seguro. No afirmes que se solicitó o envió transporte.'
+                  : 'Start this conversation with a brief, calm, factual situation update for someone who has just acknowledged an incident proximity notice. Use only the verified nearby incident data. Explain what is reported, give the distance when available, clarify that a reported incident is not itself an evacuation order, and offer one safe next step. Do not claim that transport was requested or dispatched.';
+              void handleSend(openingPrompt, ui.acknowledge);
+            }}
+            type="button"
+          >
+            {ui.acknowledge}
+          </button>
         </div>
+      ) : (
+        <>
+          <div className="resident-assistant__header">
+            <div className="resident-assistant__identity">
+              <GraniteIcon size={18} />
+              <div className="chat-window__title-group">
+                <span className="chat-window__title">{ui.title}</span>
+                <span className="chat-window__subtitle">{ui.subtitle}</span>
+              </div>
+            </div>
+            <div className="chat-window__header-actions">
+              <button
+                aria-label={ui.switchLang}
+                className="chat-lang-toggle"
+                onClick={handleLangToggle}
+                type="button"
+              >
+                {lang === 'es' ? 'EN' : 'ES'}
+              </button>
+              <button
+                aria-label={ui.newConv}
+                className="chat-window__icon-btn"
+                onClick={onStartOver}
+                title={ui.newConv}
+                type="button"
+              >
+                ↺
+              </button>
+            </div>
+          </div>
+
+          <div
+            aria-label={ui.convLabel}
+            aria-live="polite"
+            className="chat-window__messages resident-assistant__messages"
+            ref={chatBodyRef}
+          >
+            {messages.length === 0 && (
+              <div className="chat-window__empty">
+                <p>{ui.emptyState}</p>
+                {residentId && <p className="chat-window__session-hint">{ui.sessionHint}</p>}
+              </div>
+            )}
+
+            {messages.map((msg) => {
+              if (msg.isTyping) {
+                return (
+                  <div className="chat-bubble chat-bubble--assistant" key={msg.id}>
+                    <div className="chat-bubble__meta">
+                      <span className="chat-bubble__sender">{ui.desk}</span>
+                      <span className="chat-bubble__time">{msg.time}</span>
+                    </div>
+                    <div className="chat-bubble__body">
+                      <TypingDots lang={lang} />
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  className={`chat-bubble chat-bubble--${msg.role === 'user' ? 'user' : 'assistant'}`}
+                  key={msg.id}
+                >
+                  <div className="chat-bubble__meta">
+                    <span className="chat-bubble__sender">
+                      {msg.role === 'user' ? ui.you : ui.desk}
+                    </span>
+                    <span className="chat-bubble__time">{msg.time}</span>
+                  </div>
+
+                  <div className="chat-bubble__body">
+                    <p>{msg.text}</p>
+                  </div>
+
+                  {msg.role === 'assistant' &&
+                    msg.suggestedActions &&
+                    msg.suggestedActions.length > 0 && (
+                      <div className="chat-suggested-actions">
+                        {msg.suggestedActions.map((action) => (
+                          <button
+                            className={`chat-action-pill${action.type === 'offer_transport' ? ' chat-action-pill--transport' : ''}`}
+                            key={action.type}
+                            onClick={() => void sendMessage(action.label)}
+                            type="button"
+                          >
+                            {action.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              );
+            })}
+          </div>
+
+          {error && (
+            <div className="chat-error-bar" role="alert">
+              {error}
+            </div>
+          )}
+
+          {messages.length === 0 && (
+            <div aria-label={ui.quickLabel} className="chat-quick-actions">
+              {QUICK_ACTIONS[lang].map((label) => (
+                <button
+                  className="chat-quick-action-btn"
+                  disabled={isLoading}
+                  key={label}
+                  onClick={() => void handleSend(label)}
+                  type="button"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <form
+            className="chat-window__compose"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSend();
+            }}
+          >
+            <input
+              aria-label={ui.inputPlaceholder}
+              autoComplete="off"
+              disabled={isLoading}
+              maxLength={500}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder={ui.inputPlaceholder}
+              type="text"
+              value={input}
+            />
+            <button aria-label={ui.sendBtn} disabled={!input.trim() || isLoading} type="submit">
+              {isLoading ? ui.sendingBtn : ui.sendBtn}
+            </button>
+          </form>
+        </>
       )}
-
-      <form
-        className="chat-window__compose"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void handleSend();
-        }}
-      >
-        <input
-          aria-label={ui.inputPlaceholder}
-          autoComplete="off"
-          disabled={isLoading}
-          maxLength={500}
-          onChange={(event) => setInput(event.target.value)}
-          placeholder={ui.inputPlaceholder}
-          type="text"
-          value={input}
-        />
-        <button aria-label={ui.sendBtn} disabled={!input.trim() || isLoading} type="submit">
-          {isLoading ? ui.sendingBtn : ui.sendBtn}
-        </button>
-      </form>
-
-      <div className="chat-window__disclaimer">{ui.disclaimer}</div>
     </section>
   );
 }

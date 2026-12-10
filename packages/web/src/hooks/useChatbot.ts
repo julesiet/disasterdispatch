@@ -91,7 +91,7 @@ export type UseChatbotResult = {
    * Send a message. If lat/lng are null the hook sets an error and does not
    * call the backend — the caller may choose to show a location prompt instead.
    */
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, options?: { visibleUserMessage?: string }) => Promise<void>;
   resetConversation: () => void;
   lastContext: ChatContext | null;
   /** Whether the hook is currently waiting for a response */
@@ -108,7 +108,7 @@ export function useChatbot({ lat, lng, lang }: UseChatbotOptions): UseChatbotRes
   const requestIdRef = useRef(0);
 
   const sendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, options?: { visibleUserMessage?: string }) => {
       const trimmed = text.trim().slice(0, 500);
       if (!trimmed || isLoading) return;
 
@@ -127,11 +127,12 @@ export function useChatbot({ lat, lng, lang }: UseChatbotOptions): UseChatbotRes
       // Snapshot history before state mutations
       const historySnapshot = buildHistory(messages);
 
-      // Add user message immediately
+      // Let the UI show a short action label when the backend needs a longer
+      // internal prompt (for example, an opening incident briefing).
       const userMsg: ChatMessage = {
         id: Date.now(),
         role: 'user',
-        text: trimmed,
+        text: options?.visibleUserMessage?.trim() || trimmed,
         time: nowLabel(),
       };
       const typingId = Date.now() + 1;
@@ -199,6 +200,7 @@ export function useChatbot({ lat, lng, lang }: UseChatbotOptions): UseChatbotRes
   );
 
   const resetConversation = useCallback(() => {
+    requestIdRef.current += 1;
     setMessages([]);
     setError(null);
     setLastContext(null);
