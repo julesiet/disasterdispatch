@@ -37,34 +37,52 @@ async function seed() {
   const client = new Client({ connectionString: dbUrl });
   await client.connect();
   try {
-    // Clear existing seed data
-    await client.query(`DELETE FROM drivers WHERE phone LIKE '+155500020%'`);
-    await client.query(`DELETE FROM residents WHERE phone LIKE '+155500010%'`);
-
-    // Insert residents
-    for (const r of residents) {
+    await client.query('BEGIN');
+    try {
+      // Requeue requests before removing seeded drivers they still reference.
       await client.query(
-        `INSERT INTO residents (name, phone, location)
-         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
-         ON CONFLICT (phone) DO NOTHING`,
-        [r.name, r.phone, r.lng, r.lat],
+        `UPDATE transport_requests
+         SET driver_id = NULL,
+             status = CASE WHEN status = 'assigned' THEN 'waiting' ELSE status END,
+             updated_at = NOW()
+         WHERE driver_id IN (
+           SELECT id FROM drivers WHERE phone LIKE '+155500020%'
+         )`,
       );
-    }
 
-    // Insert drivers
-    for (const d of drivers) {
-      await client.query(
-        `INSERT INTO drivers (name, phone, service_area)
-         VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
-         ON CONFLICT (phone) DO NOTHING`,
-        [d.name, d.phone, d.lng, d.lat],
-      );
-    }
+      // Clear existing seed data after detaching requests from seeded drivers.
+      await client.query(`DELETE FROM drivers WHERE phone LIKE '+155500020%'`);
+      await client.query(`DELETE FROM residents WHERE phone LIKE '+155500010%'`);
 
-    console.log(`✅  Seeded ${residents.length} residents and ${drivers.length} drivers`);
-    console.log('    Verify with:');
-    console.log('    SELECT name, phone, ST_AsText(location::geometry) FROM residents;');
-    console.log('    SELECT name, phone, ST_AsText(service_area::geometry) FROM drivers;');
+      // Insert residents
+      for (const r of residents) {
+        await client.query(
+          `INSERT INTO residents (name, phone, location)
+           VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
+           ON CONFLICT (phone) DO NOTHING`,
+          [r.name, r.phone, r.lng, r.lat],
+        );
+      }
+
+      // Insert drivers
+      for (const d of drivers) {
+        await client.query(
+          `INSERT INTO drivers (name, phone, service_area)
+           VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
+           ON CONFLICT (phone) DO NOTHING`,
+          [d.name, d.phone, d.lng, d.lat],
+        );
+      }
+
+      await client.query('COMMIT');
+      console.log(`✅  Seeded ${residents.length} residents and ${drivers.length} drivers`);
+      console.log('    Verify with:');
+      console.log('    SELECT name, phone, ST_AsText(location::geometry) FROM residents;');
+      console.log('    SELECT name, phone, ST_AsText(service_area::geometry) FROM drivers;');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
   } finally {
     await client.end();
   }
