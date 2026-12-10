@@ -5,7 +5,7 @@ import { useHeatmapStream } from '../hooks/useHeatmapStream';
 import AddressSearch from '../components/AddressSearch';
 import { useResidentView } from '../ResidentViewContext';
 import { useNavigate } from 'react-router-dom';
-import { ChatPanel, AssistanceCard } from '../components/ChatPanel';
+import { ChatPanel } from '../components/ChatPanel';
 import { useChatbot, type Lang } from '../hooks/useChatbot';
 
 const MAP_CENTER: [number, number] = [34.05, -118.24];
@@ -135,7 +135,6 @@ export default function HeatmapPage() {
   });
   const [locationError, setLocationError] = useState('');
   const [locating, setLocating] = useState(false);
-  const [chatPanelOpen, setChatPanelOpen] = useState(false);
   const [chatLang, setChatLang] = useState<Lang>('en');
   const [focusedZoneId, setFocusedZoneId] = useState<string | null>(null);
   const [mapReady, setMapReady] = useState(false);
@@ -215,6 +214,14 @@ export default function HeatmapPage() {
       : nearestIncident.distanceM <= APPROACHING_DISTANCE_M
         ? 'advisory'
         : null;
+  const activeChatIncidentId = riskTier ? nearestIncident?.id ?? null : null;
+  const previousChatIncidentIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (previousChatIncidentIdRef.current === activeChatIncidentId) return;
+    previousChatIncidentIdRef.current = activeChatIncidentId;
+    chatbot.resetConversation();
+  }, [activeChatIncidentId, chatbot.resetConversation]);
+
   const totals = useMemo(() => {
     const gridFeatures = data?.grid.features ?? [];
     const count = (feature: GeoJSON.Feature, key: string) => {
@@ -604,7 +611,6 @@ export default function HeatmapPage() {
                 <h1 id="resident-entry-title">Know what's happening near you.</h1>
                 <p className="welcome-panel__intro">DisasterDispatch shows nearby incidents and helps you understand your proximity to danger.</p>
                 <p className="welcome-panel__note">A simple local view to help you stay informed and find guidance.</p>
-                <AssistanceCard lang={chatLang} onOpenChat={() => setChatPanelOpen(true)} />
                 <button className="console-button console-button--primary welcome-panel__button" onClick={() => { setSignupError(''); setEntryScreen('signup'); }} type="button">Get started</button>
                 <button className="resident-debug-link" onClick={() => { setReturningError(''); setEntryScreen('returning'); }} type="button">DEBUG: already have an account?</button>
               </>
@@ -792,7 +798,6 @@ export default function HeatmapPage() {
           <div className="count-row count-row--safe"><span>HELPED</span><strong>{totals.helped.toLocaleString()}</strong></div>
         </section>
 
-        <AssistanceCard lang={chatLang} onOpenChat={() => setChatPanelOpen(true)} />
         <p className="map-reference">
           Map bands show distance from your selected location. Proximity estimates are informational;
           follow official emergency instructions.
@@ -855,17 +860,13 @@ export default function HeatmapPage() {
             </p>
             <p className="alert-card__note">This is a proximity estimate, not an official evacuation order. Follow instructions from local authorities.</p>
           </div>
-          <div className="chat-heading">
-            <span>AI ASSISTANT</span>
-            <button
-              className="console-button"
-              onClick={() => setChatPanelOpen(true)}
-              style={{ fontSize: '0.56rem', minHeight: '24px', padding: '0.2rem 0.4rem' }}
-              type="button"
-            >
-              OPEN CHAT ›
-            </button>
-          </div>
+          <ChatPanel
+            chatbot={chatbot}
+            lang={chatLang}
+            onLangChange={setChatLang}
+            residentId={residentProfile?.id ?? null}
+            riskTier={riskTier}
+          />
         </aside>
       )}
       {isNear && rightPanelCollapsed && (
@@ -879,22 +880,6 @@ export default function HeatmapPage() {
         </button>
       )}
 
-      {/* ChatPanel — always available, no entryScreen gate */}
-      <ChatPanel
-        chatbot={chatbot}
-        isOpen={chatPanelOpen}
-        lang={chatLang}
-        lat={location?.lat ?? null}
-        lng={location?.lng ?? null}
-        nearestIncidentDistanceM={nearestIncident?.distanceM}
-        nearestIncidentName={nearestIncident ? displayZoneName(nearestIncident) : undefined}
-        onClose={() => setChatPanelOpen(false)}
-        onLangChange={setChatLang}
-        onLocationSelect={(selLat, selLng) => applyLocation('manual', selLat, selLng)}
-        onOpen={() => setChatPanelOpen(true)}
-        residentId={residentProfile?.id ?? null}
-        riskTier={riskTier}
-      />
     </main>
   );
 }

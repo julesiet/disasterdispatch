@@ -1967,6 +1967,7 @@ a {
   right: 0.8rem;
   bottom: 0.8rem;
   width: min(365px, calc(100% - 1.6rem));
+  overflow: hidden;
   animation: gentle-enter 360ms ease-out both;
 }
 
@@ -2016,6 +2017,190 @@ a {
   border-top: 1px solid #deded7;
   color: #515c54 !important;
   font-size: 0.62rem !important;
+}
+
+.resident-assistant {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  margin: 0 0.75rem 0.75rem;
+  overflow: hidden;
+  border: 1px solid #c7c8c0;
+  background: #f8f7f1;
+  color: #303a32;
+}
+
+.resident-assistant--urgent {
+  border-top: 2px solid #d85a3d;
+}
+
+.resident-assistant--advisory {
+  border-top: 2px solid #d98a3c;
+}
+
+.resident-assistant__header,
+.resident-assistant__identity {
+  display: flex;
+  align-items: center;
+}
+
+.resident-assistant__header {
+  min-height: 45px;
+  flex: 0 0 auto;
+  justify-content: space-between;
+  gap: 0.55rem;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid #deded7;
+  background: #f1f0e9;
+}
+
+.resident-assistant__identity {
+  min-width: 0;
+  gap: 0.5rem;
+}
+
+.resident-assistant .chat-window__title-group {
+  min-width: 0;
+}
+
+.resident-assistant .chat-window__title {
+  color: #303a32;
+  font-size: 0.59rem;
+}
+
+.resident-assistant .chat-window__subtitle {
+  color: #737c73;
+  font-size: 0.49rem;
+}
+
+.resident-assistant .chat-window__header-actions {
+  gap: 0.25rem;
+}
+
+.resident-assistant .chat-window__icon-btn,
+.resident-assistant .chat-lang-toggle {
+  border-color: #bfc2b9;
+  color: #59645a;
+}
+
+.resident-assistant .chat-window__icon-btn:hover,
+.resident-assistant .chat-lang-toggle:hover {
+  background: #e7e6de;
+  color: #252e27;
+}
+
+.resident-assistant__notice {
+  flex: 0 0 auto;
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid #e1e0d9;
+  background: #f8f7f1;
+  color: #687168;
+  font-family: 'Courier New', monospace;
+  font-size: 0.53rem;
+  line-height: 1.4;
+}
+
+.resident-assistant .chat-window__messages {
+  padding: 0.55rem 0.65rem;
+  scrollbar-color: #a3a39a transparent;
+}
+
+.resident-assistant .chat-window__empty {
+  margin: auto 0;
+  padding: 0.35rem 0.1rem;
+  text-align: left;
+}
+
+.resident-assistant .chat-window__empty p {
+  margin: 0;
+  color: #58645b;
+  font-family: Arial, sans-serif;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.resident-assistant .chat-window__empty .chat-window__session-hint {
+  margin-top: 0.4rem;
+  color: #7a8179;
+  font-family: 'Courier New', monospace;
+  font-size: 0.51rem !important;
+}
+
+.resident-assistant .chat-bubble__sender,
+.resident-assistant .chat-bubble__time {
+  color: #737b72;
+}
+
+.resident-assistant .chat-bubble__body {
+  border-color: #d0d1c8;
+  background: #eeede6;
+}
+
+.resident-assistant .chat-bubble--user .chat-bubble__body {
+  border-color: #c8bdc5;
+  background: #f0eaf0;
+}
+
+.resident-assistant .chat-bubble__body p,
+.resident-assistant .chat-bubble--user .chat-bubble__body p {
+  color: #303a32;
+}
+
+.resident-assistant .chat-window__compose {
+  flex: 0 0 auto;
+  margin: 0 0.6rem 0.45rem;
+  border-color: #aeb4ac;
+  background: #fffefa;
+}
+
+.resident-assistant .chat-window__compose input {
+  color: #303a32;
+}
+
+.resident-assistant .chat-window__compose input::placeholder {
+  color: #7a8179;
+}
+
+.resident-assistant .chat-window__compose button {
+  min-width: 52px;
+  background: #354139;
+  color: #f7f5ee;
+}
+
+.resident-assistant .chat-window__compose button:hover:not(:disabled) {
+  background: #4a574d;
+}
+
+.resident-assistant .chat-window__compose button:disabled {
+  background: #e5e4dd;
+  color: #858b83;
+}
+
+.resident-assistant .chat-quick-actions {
+  gap: 0.3rem;
+  padding: 0 0.6rem 0.45rem;
+}
+
+.resident-assistant .chat-quick-action-btn {
+  min-height: 31px;
+  border-color: #c4c7be;
+  background: #f5f4ed;
+  color: #435047;
+  font-size: 0.54rem;
+}
+
+.resident-assistant .chat-quick-action-btn:hover:not(:disabled) {
+  border-color: #878e85;
+  background: #e9e8e0;
+  color: #252e27;
+}
+
+.resident-assistant .chat-window__disclaimer {
+  flex: 0 0 auto;
+  padding: 0.2rem 0.6rem 0.45rem;
+  color: #777e76;
 }
 
 .chat-heading {
