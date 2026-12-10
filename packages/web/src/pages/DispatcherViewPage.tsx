@@ -172,6 +172,12 @@ export default function DispatcherViewPage() {
   const [data, setData] = useState<DispatcherData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [respondingRequestId, setRespondingRequestId] = useState<string | null>(null);
+  const [decisionFeedback, setDecisionFeedback] = useState<{
+    requestId: string;
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [usersEnabled, setUsersEnabled] = useState(true);
@@ -233,6 +239,47 @@ export default function DispatcherViewPage() {
       setLoading(false);
     }
   }, [apiKey]);
+
+  const respondToTransportRequest = useCallback(async (
+    link: DispatchLink,
+    response: 'ACCEPT' | 'DECLINE',
+  ) => {
+    if (!link.driver || !apiKey.trim()) return;
+    setRespondingRequestId(link.request.id);
+    setDecisionFeedback(null);
+    try {
+      const result = await fetch(
+        `/api/v1/admin/overview/transport-requests/${encodeURIComponent(link.request.id)}/respond`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': apiKey.trim(),
+          },
+          body: JSON.stringify({ driverId: link.driver.id, response }),
+        },
+      );
+      const body = await result.json().catch(() => ({})) as { error?: string };
+      if (!result.ok) throw new Error(body.error ?? 'Could not record the driver response.');
+      setDecisionFeedback({
+        requestId: link.request.id,
+        kind: 'success',
+        message: response === 'ACCEPT'
+          ? `${link.driver.name} accepted. The resident will see the update in chat.`
+          : `${link.driver.name} rejected. The resident will see the update in chat.`,
+      });
+      await refreshOverview();
+    } catch (responseError) {
+      setDecisionFeedback({
+        requestId: link.request.id,
+        kind: 'error',
+        message: responseError instanceof Error ? responseError.message : 'Could not record the driver response.',
+      });
+      await refreshOverview();
+    } finally {
+      setRespondingRequestId(null);
+    }
+  }, [apiKey, refreshOverview]);
 
   useEffect(() => {
     if (!apiKey.trim()) return;
@@ -858,6 +905,40 @@ export default function DispatcherViewPage() {
                   <button className="dispatcher-request-card__focus" onClick={() => focusTransportRequest(link.request)} type="button">
                     FOCUS RESIDENT ON MAP
                   </button>
+                  {link.request.status === 'waiting' && (
+                    <>
+                      <div className="dispatcher-request-card__decision-label">
+                        DISPATCHER RESPONSE · AS DRIVER
+                        {link.driver && <span>{link.driver.name}</span>}
+                      </div>
+                      <div className="dispatcher-request-card__actions">
+                        <button
+                          className="dispatcher-request-card__accept"
+                          disabled={!link.driver || respondingRequestId === link.request.id}
+                          onClick={() => void respondToTransportRequest(link, 'ACCEPT')}
+                          type="button"
+                        >
+                          {respondingRequestId === link.request.id ? 'SENDING…' : 'ACCEPT'}
+                        </button>
+                        <button
+                          className="dispatcher-request-card__reject"
+                          disabled={!link.driver || respondingRequestId === link.request.id}
+                          onClick={() => void respondToTransportRequest(link, 'DECLINE')}
+                          type="button"
+                        >
+                          REJECT
+                        </button>
+                      </div>
+                      {!link.driver && (
+                        <p className="dispatcher-request-card__decision-hint">No eligible driver is available to respond yet.</p>
+                      )}
+                    </>
+                  )}
+                  {decisionFeedback?.requestId === link.request.id && (
+                    <p className={`dispatcher-request-card__feedback dispatcher-request-card__feedback--${decisionFeedback.kind}`} role="status">
+                      {decisionFeedback.message}
+                    </p>
+                  )}
                 </article>
               ))}
               {data && dispatchLinks.length === 0 && <p className="dispatcher-empty">No active transport requests.</p>}

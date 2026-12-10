@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 
 // ── Types mirrored from the backend response ──────────────────────────────────
 
@@ -81,6 +81,8 @@ export type UseChatbotOptions = {
   lat: number | null;
   lng: number | null;
   lang: Lang;
+  /** Stable storage scope for a resident's conversation. */
+  storageKey: string;
 };
 
 export type UseChatbotResult = {
@@ -100,14 +102,68 @@ export type UseChatbotResult = {
   canSend: boolean;
 };
 
-export function useChatbot({ lat, lng, lang }: UseChatbotOptions): UseChatbotResult {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+type PersistedConversation = {
+  messages: ChatMessage[];
+  lastContext: ChatContext | null;
+};
+
+function readPersistedConversation(storageKey: string): PersistedConversation {
+  try {
+    const stored = window.sessionStorage.getItem(storageKey);
+    if (!stored) return { messages: [], lastContext: null };
+    const value = JSON.parse(stored) as { messages?: unknown; lastContext?: unknown };
+    const messages = Array.isArray(value.messages)
+      ? value.messages.filter((message): message is ChatMessage => {
+          if (!message || typeof message !== 'object') return false;
+          const item = message as Partial<ChatMessage>;
+          return typeof item.id === 'number' &&
+            (item.role === 'user' || item.role === 'assistant' || item.role === 'system') &&
+            typeof item.text === 'string' && typeof item.time === 'string' && !item.isTyping;
+        }).slice(-MAX_UI_MESSAGES)
+      : [];
+    const lastContext = value.lastContext && typeof value.lastContext === 'object'
+      ? value.lastContext as ChatContext
+      : null;
+    return { messages, lastContext };
+  } catch {
+    return { messages: [], lastContext: null };
+  }
+}
+
+export function useChatbot({ lat, lng, lang, storageKey }: UseChatbotOptions): UseChatbotResult {
+  const [messages, setMessages] = useState<ChatMessage[]>(() => readPersistedConversation(storageKey).messages);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastContext, setLastContext] = useState<ChatContext | null>(null);
+  const [lastContext, setLastContext] = useState<ChatContext | null>(
+    () => readPersistedConversation(storageKey).lastContext,
+  );
+  const [activeStorageKey, setActiveStorageKey] = useState(storageKey);
 
   // Guard against stale responses when location changes mid-request
   const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    if (activeStorageKey === storageKey) return;
+    requestIdRef.current += 1;
+    const saved = readPersistedConversation(storageKey);
+    setMessages(saved.messages);
+    setLastContext(saved.lastContext);
+    setIsLoading(false);
+    setError(null);
+    setActiveStorageKey(storageKey);
+  }, [activeStorageKey, storageKey]);
+
+  useEffect(() => {
+    if (activeStorageKey !== storageKey) return;
+    try {
+      window.sessionStorage.setItem(storageKey, JSON.stringify({
+        messages: messages.filter((message) => !message.isTyping),
+        lastContext,
+      } satisfies PersistedConversation));
+    } catch {
+      // Keep the in-memory conversation available if session storage is unavailable.
+    }
+  }, [activeStorageKey, lastContext, messages, storageKey]);
 
   const sendMessage = useCallback(
     async (text: string, options?: { visibleUserMessage?: string }) => {

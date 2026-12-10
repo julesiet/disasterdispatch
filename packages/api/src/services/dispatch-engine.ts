@@ -51,6 +51,12 @@ export async function startDispatchEngine(
      JOIN residents r ON r.id = tr.resident_id
      WHERE d.available = true
        AND ST_DWithin(d.service_area, COALESCE(tr.pickup_location, r.location), $2)
+       AND NOT EXISTS (
+         SELECT 1 FROM driver_dispatches declined
+         WHERE declined.transport_request_id = tr.id
+           AND declined.driver_id = d.id
+           AND declined.status = 'declined'
+       )
        ${excludeClause}
      ORDER BY ST_Distance(d.service_area, COALESCE(tr.pickup_location, r.location)) ASC
      LIMIT 1`,

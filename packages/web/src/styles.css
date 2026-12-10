@@ -3734,6 +3734,86 @@ a {
   font-weight: 700;
 }
 
+.dispatcher-request-card__decision-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+  color: #68736b;
+  font-family: 'Courier New', monospace;
+  font-size: 0.56rem;
+  font-weight: 700;
+}
+
+.dispatcher-request-card__decision-label span {
+  color: #34493d;
+  text-align: right;
+}
+
+.dispatcher-request-card__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+.dispatcher-request-card__actions button {
+  min-height: 2.35rem;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: 'Courier New', monospace;
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  transition: filter 140ms ease, transform 140ms ease;
+}
+
+.dispatcher-request-card__actions button:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.dispatcher-request-card__actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.dispatcher-request-card__accept {
+  border-color: #315d48 !important;
+  background: #315d48;
+  color: #fffdf6;
+}
+
+.dispatcher-request-card__reject {
+  border-color: #a84132 !important;
+  background: #fff9f3;
+  color: #a84132;
+}
+
+.dispatcher-request-card__decision-hint,
+.dispatcher-request-card__feedback {
+  margin: 0.4rem 0 0;
+  font-size: 0.64rem;
+  line-height: 1.4;
+}
+
+.dispatcher-request-card__decision-hint {
+  color: #7d7469;
+}
+
+.dispatcher-request-card__feedback {
+  padding: 0.4rem 0.5rem;
+  border-left: 3px solid #315d48;
+  background: #edf3eb;
+  color: #315d48;
+}
+
+.dispatcher-request-card__feedback--error {
+  border-left-color: #a84132;
+  background: #f8ece7;
+  color: #a84132;
+}
+
 .dispatcher-map .leaflet-pane,
 .dispatcher-map .leaflet-control-container {
   font-family: 'Courier New', monospace;

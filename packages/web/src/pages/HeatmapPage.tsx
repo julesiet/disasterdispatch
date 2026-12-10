@@ -49,6 +49,25 @@ function readResidentProfile(): ResidentProfile | null {
   }
 }
 
+function readSavedLocation(residentId: string): Location | null {
+  try {
+    const value = window.sessionStorage.getItem(`disasterdispatch.location.${residentId}`);
+    if (!value) return null;
+    const saved = JSON.parse(value) as Partial<Location>;
+    if (
+      typeof saved.lat === 'number' && Number.isFinite(saved.lat) &&
+      typeof saved.lng === 'number' && Number.isFinite(saved.lng) &&
+      (saved.source === 'manual' || saved.source === 'device' ||
+        saved.source === 'test' || saved.source === 'registered')
+    ) {
+      return { lat: saved.lat, lng: saved.lng, source: saved.source };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function zoneRings(feature: ZoneFeature): Position2D[][][] {
   if (feature.geometry.type === 'Polygon') {
     return [feature.geometry.coordinates as Position2D[][]];
@@ -195,7 +214,9 @@ export default function HeatmapPage() {
   const navigate = useNavigate();
   const [location, setLocation] = useState<Location | null>(() => {
     const profile = residentView?.resident ?? readResidentProfile();
-    return profile ? { lat: profile.lat, lng: profile.lng, source: 'registered' } : null;
+    return profile
+      ? readSavedLocation(profile.id) ?? { lat: profile.lat, lng: profile.lng, source: 'registered' }
+      : null;
   });
   const [locationError, setLocationError] = useState('');
   const [locating, setLocating] = useState(false);
@@ -232,13 +253,25 @@ export default function HeatmapPage() {
     snapshot: ResidentTransportSnapshot;
   } | null>(null);
   const residentTransportFetchSequenceRef = useRef(0);
+  const chatStorageKey = `disasterdispatch.chat.${residentProfile?.id ?? residentView?.resident.id ?? 'guest'}`;
 
   // ── Page-level chatbot state (single shared conversation) ───────────────────
   const chatbot = useChatbot({
     lat: location?.lat ?? null,
     lng: location?.lng ?? null,
     lang: chatLang,
+    storageKey: chatStorageKey,
   });
+
+  useEffect(() => {
+    const residentId = residentProfile?.id ?? residentView?.resident.id;
+    if (!residentId || !location) return;
+    try {
+      window.sessionStorage.setItem(`disasterdispatch.location.${residentId}`, JSON.stringify(location));
+    } catch {
+      // The map keeps its in-memory location when session storage is unavailable.
+    }
+  }, [location, residentProfile?.id, residentView?.resident.id]);
 
   // Reset conversation when selected location changes
   const prevChatLatRef = useRef(location?.lat ?? null);
@@ -264,7 +297,15 @@ export default function HeatmapPage() {
     }
 
     if (residentTransportSnapshotRef.current?.residentId !== residentId) {
-      residentTransportSnapshotRef.current = null;
+      try {
+        const cached = window.sessionStorage.getItem(`disasterdispatch.transportSnapshot.${residentId}`);
+        const saved = cached ? JSON.parse(cached) as ResidentTransportSnapshot : null;
+        residentTransportSnapshotRef.current = saved?.id
+          ? { residentId, snapshot: saved }
+          : null;
+      } catch {
+        residentTransportSnapshotRef.current = null;
+      }
     }
 
     const controller = new AbortController();
@@ -293,6 +334,13 @@ export default function HeatmapPage() {
         }
 
         residentTransportSnapshotRef.current = current ? { residentId, snapshot: current } : null;
+        try {
+          const snapshotKey = `disasterdispatch.transportSnapshot.${residentId}`;
+          if (current) window.sessionStorage.setItem(snapshotKey, JSON.stringify(current));
+          else window.sessionStorage.removeItem(snapshotKey);
+        } catch {
+          // Chat history still persists if the status snapshot cannot be cached.
+        }
       } catch (error) {
         if (!(error instanceof DOMException && error.name === 'AbortError')) {
           // Keep the last known request state; the next live-feed update will retry.
@@ -338,7 +386,27 @@ export default function HeatmapPage() {
     ? `${nearestIncident.id}:${riskTier}:${location?.lat ?? ''}:${location?.lng ?? ''}`
     : null;
   const previousChatIncidentKeyRef = useRef<string | null>(null);
+  const chatContextResolvedRef = useRef(false);
+  const restoringChatRef = useRef(chatbot.messages.length > 0);
+  const previousChatStorageKeyRef = useRef(chatStorageKey);
   useEffect(() => {
+    if (previousChatStorageKeyRef.current === chatStorageKey) return;
+    previousChatStorageKeyRef.current = chatStorageKey;
+    chatContextResolvedRef.current = false;
+    restoringChatRef.current = true;
+    previousChatIncidentKeyRef.current = null;
+  }, [chatStorageKey]);
+  useEffect(() => {
+    if (!data) return;
+    if (!chatContextResolvedRef.current) {
+      chatContextResolvedRef.current = true;
+      previousChatIncidentKeyRef.current = activeChatIncidentKey;
+      if (chatbot.messages.length > 0) restoringChatRef.current = true;
+      if (restoringChatRef.current) {
+        restoringChatRef.current = false;
+        return;
+      }
+    }
     if (previousChatIncidentKeyRef.current === activeChatIncidentKey) return;
     previousChatIncidentKeyRef.current = activeChatIncidentKey;
     setAcknowledgedBriefingKey(null);
@@ -347,7 +415,7 @@ export default function HeatmapPage() {
       setRightPanelExpanded(false);
     }
     chatbot.resetConversation();
-  }, [activeChatIncidentKey, chatbot.resetConversation]);
+  }, [activeChatIncidentKey, chatbot.messages.length, chatbot.resetConversation, data]);
 
   const totals = useMemo(() => {
     const gridFeatures = data?.grid.features ?? [];

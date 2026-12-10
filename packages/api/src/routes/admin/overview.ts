@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { db } from '../../db.js';
 import { zoneEvents } from '../../services/firms-sync.js';
+import { startDispatchEngine } from '../../services/dispatch-engine.js';
+import type { SmsService } from '../../services/sms.js';
 import { pushHeatmapUpdate } from '../heatmap.js';
 
 const uuidParams = {
@@ -8,6 +10,23 @@ const uuidParams = {
     type: 'object',
     required: ['id'],
     properties: { id: { type: 'string', format: 'uuid' } },
+  },
+} as const;
+
+const transportResponseSchema = {
+  params: {
+    type: 'object',
+    required: ['id'],
+    properties: { id: { type: 'string', format: 'uuid' } },
+  },
+  body: {
+    type: 'object',
+    required: ['driverId', 'response'],
+    properties: {
+      driverId: { type: 'string', format: 'uuid' },
+      response: { type: 'string', enum: ['ACCEPT', 'DECLINE'] },
+    },
+    additionalProperties: false,
   },
 } as const;
 
@@ -150,6 +169,129 @@ export async function adminOverviewRoutes(app: FastifyInstance): Promise<void> {
       driver_request_radius_m: configuredMeters('DRIVER_REQUEST_RADIUS_M', 25 * 1609.344),
       generated_at: new Date().toISOString(),
     };
+  });
+
+  app.post('/transport-requests/:id/respond', { schema: transportResponseSchema }, async (request, reply) => {
+    const { id: requestId } = request.params as { id: string };
+    const { driverId, response } = request.body as { driverId: string; response: 'ACCEPT' | 'DECLINE' };
+    const radiusM = configuredMeters('DRIVER_REQUEST_RADIUS_M', 25 * 1609.344);
+    const client = await db.connect();
+    let declined = false;
+    let driverName = '';
+
+    try {
+      await client.query('BEGIN');
+      const { rows: requestRows } = await client.query<{
+        status: string;
+        driver_name: string;
+        driver_available: boolean;
+      }>(
+        `SELECT tr.status, d.name AS driver_name, d.available AS driver_available
+         FROM transport_requests tr
+         JOIN residents r ON r.id = tr.resident_id
+         JOIN drivers d ON d.id = $2
+         WHERE tr.id = $1
+           AND ST_DWithin(d.service_area, COALESCE(tr.pickup_location, r.location), $3)
+         FOR UPDATE OF tr, d`,
+        [requestId, driverId, radiusM],
+      );
+      const transportRequest = requestRows[0];
+      if (!transportRequest) {
+        await client.query('ROLLBACK');
+        return reply.status(404).send({ error: 'The selected driver or pickup is no longer in range.' });
+      }
+      if (transportRequest.status !== 'waiting') {
+        await client.query('ROLLBACK');
+        return reply.status(409).send({ error: 'This transport request is no longer waiting.' });
+      }
+      driverName = transportRequest.driver_name;
+
+      const { rows: dispatchRows } = await client.query<{
+        id: string;
+        driver_id: string;
+        status: string;
+      }>(
+        `SELECT id, driver_id, status
+         FROM driver_dispatches
+         WHERE transport_request_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [requestId],
+      );
+      const latest = dispatchRows[0];
+      const pendingForThisDriver = latest?.status === 'pending' && latest.driver_id === driverId;
+      if (latest?.status === 'pending' && latest.driver_id !== driverId) {
+        await client.query('ROLLBACK');
+        return reply.status(409).send({ error: 'This request is currently offered to another driver.' });
+      }
+
+      const { rows: reservedRows } = await client.query(
+        `SELECT 1
+         FROM driver_dispatches dd
+         JOIN transport_requests tr ON tr.id = dd.transport_request_id
+         WHERE dd.driver_id = $1 AND tr.id <> $2
+           AND (dd.status = 'pending' OR (dd.status = 'accepted' AND tr.status = 'assigned'))
+         LIMIT 1`,
+        [driverId, requestId],
+      );
+      if (reservedRows.length > 0 || (!pendingForThisDriver && !transportRequest.driver_available)) {
+        await client.query('ROLLBACK');
+        return reply.status(409).send({ error: 'This driver is no longer available for this request.' });
+      }
+
+      if (response === 'DECLINE') {
+        if (pendingForThisDriver) {
+          await client.query(
+            `UPDATE driver_dispatches SET status = 'declined', updated_at = NOW() WHERE id = $1`,
+            [latest!.id],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO driver_dispatches (driver_id, transport_request_id, status)
+             VALUES ($1, $2, 'declined')`,
+            [driverId, requestId],
+          );
+        }
+        declined = true;
+      } else {
+        let dispatchId = latest?.id;
+        if (!pendingForThisDriver) {
+          const { rows } = await client.query<{ id: string }>(
+            `INSERT INTO driver_dispatches (driver_id, transport_request_id, status)
+             VALUES ($1, $2, 'pending') RETURNING id`,
+            [driverId, requestId],
+          );
+          dispatchId = rows[0]!.id;
+        }
+        await client.query(
+          `UPDATE driver_dispatches SET status = 'accepted', updated_at = NOW() WHERE id = $1`,
+          [dispatchId],
+        );
+        await client.query(
+          `UPDATE transport_requests
+           SET status = 'assigned', driver_id = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [driverId, requestId],
+        );
+        await client.query('UPDATE drivers SET available = false WHERE id = $1', [driverId]);
+      }
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    if (declined) {
+      await startDispatchEngine(app.sms as SmsService, requestId, driverId).catch((error) => {
+        app.log.error(error, 'Could not offer the rejected request to another driver');
+      });
+    }
+    pushHeatmapUpdate().catch(() => null);
+    return { ok: true, response, driver: { id: driverId, name: driverName } };
   });
 
   app.post('/residents', { schema: residentSchema }, async (request, reply) => {
