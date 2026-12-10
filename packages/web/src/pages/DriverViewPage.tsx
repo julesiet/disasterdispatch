@@ -17,6 +17,7 @@ type TransportRequest = {
   status: 'waiting' | 'assigned' | 'completed' | 'cancelled';
   tier: 'approaching' | 'imminent';
   priority: number;
+  notes: string | null;
   created_at: string;
   resident_id: string;
   resident_name: string;
@@ -359,6 +360,11 @@ export default function DriverViewPage() {
                     <span className="request-card__details">
                       {request.tier.toUpperCase()} · {new Date(request.created_at).toLocaleString()}
                     </span>
+                    {request.notes && (
+                      <span className="request-card__notes">
+                        <strong>NOTES:</strong> {request.notes}
+                      </span>
+                    )}
                   </button>
                   <div className="request-card__actions">
                     <button
@@ -387,7 +393,7 @@ export default function DriverViewPage() {
                             className="request-card__decline"
                             onClick={() => void respondToRequest(request, 'DECLINE')}
                           >
-                            Decline
+                            Reject
                           </button>
                         )}
                       </>
@@ -412,6 +418,12 @@ export default function DriverViewPage() {
                     {requestStatus(selectedRequest, driver?.available)}
                   </span>
               </div>
+              {selectedRequest.notes && (
+                <section className="resident-request-notes" aria-label="Resident transport notes">
+                  <h3>NOTES:</h3>
+                  <p>{selectedRequest.notes}</p>
+                </section>
+              )}
               <div className="resident-history__messages" aria-live="polite">
                 {messages.length === 0 ? (
                   <p className="driver-empty">No SMS history is logged for this resident yet.</p>

@@ -104,6 +104,10 @@ const migrations: string[] = [
 // 012 — preserve the location supplied with each transport request
 `ALTER TABLE transport_requests
  ADD COLUMN IF NOT EXISTS pickup_location GEOGRAPHY(Point, 4326)`,
+
+// 013 — resident-provided pickup details for drivers
+`ALTER TABLE transport_requests
+ ADD COLUMN IF NOT EXISTS notes TEXT`,
 ];
 
 

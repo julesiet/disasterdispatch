@@ -50,6 +50,7 @@ const transportRequestSchema = {
     properties: {
       lat: { type: 'number', minimum: -90, maximum: 90 },
       lng: { type: 'number', minimum: -180, maximum: 180 },
+      notes: { type: 'string', minLength: 1, maxLength: 1200 },
     },
     additionalProperties: false,
   },
@@ -117,7 +118,8 @@ export async function residentsRoutes(app: FastifyInstance) {
   // Explicit local mock transport request from the resident safety chat.
   app.post('/:id/transport-requests', { schema: transportRequestSchema }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { lat, lng } = request.body as { lat: number; lng: number };
+    const { lat, lng, notes } = request.body as { lat: number; lng: number; notes?: string };
+    const requestNotes = notes?.trim() || null;
     const approachingRadiusM = configuredMeters('APPROACHING_RADIUS_M', 10_000);
     const imminentRadiusM = configuredMeters('IMMINENT_RADIUS_M', 2_000);
     const client = await db.connect();
@@ -144,6 +146,12 @@ export async function residentsRoutes(app: FastifyInstance) {
       if (activeRequests[0]) {
         requestId = activeRequests[0].id;
         alreadyActive = true;
+        if (requestNotes) {
+          await client.query(
+            `UPDATE transport_requests SET notes = $2, updated_at = NOW() WHERE id = $1`,
+            [requestId, requestNotes],
+          );
+        }
       } else {
         const { rows: nearbyZones } = await client.query<{ distance_m: number }>(
           `SELECT ST_Distance(
@@ -170,10 +178,10 @@ export async function residentsRoutes(app: FastifyInstance) {
         const tier = nearbyZones[0].distance_m <= imminentRadiusM ? 'imminent' : 'approaching';
         const priority = tier === 'imminent' ? 1 : 2;
         const { rows } = await client.query<{ id: string }>(
-          `INSERT INTO transport_requests (resident_id, tier, priority, pickup_location)
-           VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography)
+          `INSERT INTO transport_requests (resident_id, tier, priority, pickup_location, notes)
+           VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, $6)
            RETURNING id`,
-          [id, tier, priority, lng, lat],
+          [id, tier, priority, lng, lat, requestNotes],
         );
         requestId = rows[0]!.id;
       }
@@ -192,26 +200,38 @@ export async function residentsRoutes(app: FastifyInstance) {
       } catch (error) {
         app.log.error(error, 'Could not send mock driver offer');
       }
-      pushHeatmapUpdate().catch(() => null);
     }
+    pushHeatmapUpdate().catch(() => null);
 
     const { rows } = await db.query(
-      `SELECT tr.id, tr.tier, tr.status, tr.priority, tr.created_at,
+      `SELECT tr.id, tr.tier, tr.status, tr.priority, tr.notes, tr.created_at,
               ST_Y(COALESCE(tr.pickup_location, r.location)::geometry) AS pickup_lat,
               ST_X(COALESCE(tr.pickup_location, r.location)::geometry) AS pickup_lng,
+              latest.id AS latest_dispatch_id,
+              latest.driver_id AS latest_driver_id,
               latest.status AS dispatch_status,
-              latest.driver_id,
-              d.name AS driver_name
+              latest_driver.name AS driver_name,
+              last_decline.id AS last_declined_dispatch_id,
+              last_decline.driver_id AS last_declined_driver_id,
+              declined_driver.name AS last_declined_driver_name
        FROM transport_requests tr
        JOIN residents r ON r.id = tr.resident_id
        LEFT JOIN LATERAL (
-         SELECT driver_id, status
+         SELECT id, driver_id, status
          FROM driver_dispatches
          WHERE transport_request_id = tr.id
          ORDER BY created_at DESC
          LIMIT 1
        ) latest ON true
-       LEFT JOIN drivers d ON d.id = latest.driver_id
+       LEFT JOIN drivers latest_driver ON latest_driver.id = latest.driver_id
+       LEFT JOIN LATERAL (
+         SELECT id, driver_id
+         FROM driver_dispatches
+         WHERE transport_request_id = tr.id AND status = 'declined'
+         ORDER BY updated_at DESC
+         LIMIT 1
+       ) last_decline ON true
+       LEFT JOIN drivers declined_driver ON declined_driver.id = last_decline.driver_id
        WHERE tr.id = $1`,
       [requestId],
     );
@@ -220,6 +240,45 @@ export async function residentsRoutes(app: FastifyInstance) {
       already_active: alreadyActive,
       request: rows[0],
     });
+  });
+
+  app.get('/:id/transport-requests/active', { schema: getResidentSchema }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const resident = await db.query('SELECT id FROM residents WHERE id = $1', [id]);
+    if (resident.rows.length === 0) return reply.status(404).send({ error: 'Resident profile not found.' });
+
+    const { rows } = await db.query(
+      `SELECT tr.id, tr.status, tr.tier, tr.updated_at,
+              latest.id AS latest_dispatch_id,
+              latest.driver_id AS latest_driver_id,
+              latest.status AS dispatch_status,
+              latest_driver.name AS driver_name,
+              last_decline.id AS last_declined_dispatch_id,
+              last_decline.driver_id AS last_declined_driver_id,
+              declined_driver.name AS last_declined_driver_name
+       FROM transport_requests tr
+       LEFT JOIN LATERAL (
+         SELECT id, driver_id, status
+         FROM driver_dispatches
+         WHERE transport_request_id = tr.id
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) latest ON true
+       LEFT JOIN drivers latest_driver ON latest_driver.id = latest.driver_id
+       LEFT JOIN LATERAL (
+         SELECT id, driver_id
+         FROM driver_dispatches
+         WHERE transport_request_id = tr.id AND status = 'declined'
+         ORDER BY updated_at DESC
+         LIMIT 1
+       ) last_decline ON true
+       LEFT JOIN drivers declined_driver ON declined_driver.id = last_decline.driver_id
+       WHERE tr.resident_id = $1 AND tr.status IN ('waiting', 'assigned')
+       ORDER BY tr.created_at DESC
+       LIMIT 1`,
+      [id],
+    );
+    return { request: rows[0] ?? null };
   });
 
   // GET /api/v1/residents/:id

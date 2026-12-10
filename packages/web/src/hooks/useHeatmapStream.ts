@@ -10,6 +10,7 @@ export type StreamStatus = 'connecting' | 'connected' | 'reconnecting';
 export function useHeatmapStream() {
   const [data, setData] = useState<HeatmapPayload | null>(null);
   const [status, setStatus] = useState<StreamStatus>('connecting');
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     const source = new EventSource('/api/v1/heatmap/stream');
@@ -20,6 +21,7 @@ export function useHeatmapStream() {
         if (!payload.zones?.features || !payload.grid?.features) return;
         setData(payload);
         setStatus('connected');
+        setRevision((current) => current + 1);
       } catch {
         // Ignore malformed messages and keep the connection available for the next update.
       }
@@ -32,5 +34,5 @@ export function useHeatmapStream() {
     return () => source.close();
   }, []);
 
-  return { data, status };
+  return { data, status, revision };
 }

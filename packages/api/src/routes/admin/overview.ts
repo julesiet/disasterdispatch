@@ -119,7 +119,7 @@ export async function adminOverviewRoutes(app: FastifyInstance): Promise<void> {
         SELECT tr.id, tr.resident_id, r.name AS resident_name,
                ST_Y(COALESCE(tr.pickup_location, r.location)::geometry) AS resident_lat,
                ST_X(COALESCE(tr.pickup_location, r.location)::geometry) AS resident_lng,
-               tr.tier, tr.status, tr.priority, tr.created_at,
+               tr.tier, tr.status, tr.priority, tr.notes, tr.created_at,
                tr.driver_id, d.name AS driver_name,
                ST_Y(d.service_area::geometry) AS driver_lat,
                ST_X(d.service_area::geometry) AS driver_lng,

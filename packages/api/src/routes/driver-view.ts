@@ -139,7 +139,7 @@ export async function driverViewRoutes(app: FastifyInstance): Promise<void> {
     if (driverRows.length === 0) return reply.status(404).send({ error: 'Driver profile not found.' });
 
     const { rows: requests } = await db.query(
-      `SELECT tr.id, tr.status, tr.tier, tr.priority, tr.created_at,
+      `SELECT tr.id, tr.status, tr.tier, tr.priority, tr.notes, tr.created_at,
               r.id AS resident_id, r.name AS resident_name, r.phone AS resident_phone,
               ST_Y(COALESCE(tr.pickup_location, r.location)::geometry) AS lat,
               ST_X(COALESCE(tr.pickup_location, r.location)::geometry) AS lng,
@@ -309,9 +309,9 @@ export async function driverViewRoutes(app: FastifyInstance): Promise<void> {
     }
 
     if (declined) {
-      startDispatchEngine(app.sms as SmsService, requestId, driverId).catch((error) =>
-        app.log.error(error, 'Could not reassign declined request'),
-      );
+      await startDispatchEngine(app.sms as SmsService, requestId, driverId).catch((error) => {
+        app.log.error(error, 'Could not reassign declined request');
+      });
     }
     pushHeatmapUpdate().catch(() => null);
     return { ok: true, response };

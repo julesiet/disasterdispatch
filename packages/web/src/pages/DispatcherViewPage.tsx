@@ -37,6 +37,7 @@ type TransportRequest = {
   tier: 'approaching' | 'imminent';
   status: 'waiting' | 'assigned';
   priority: number;
+  notes: string | null;
   created_at: string;
   driver_id: string | null;
   driver_name: string | null;
@@ -62,8 +63,8 @@ type DispatchLink = {
   distanceM: number | null;
   status: LinkStatus;
 };
-type LayerView = 'users' | 'drivers' | 'zones';
-type SelectedObject = { kind: LayerView; id: string };
+type LayerView = 'users' | 'drivers' | 'zones' | 'requests';
+type SelectedObject = { kind: Exclude<LayerView, 'requests'>; id: string };
 
 function metersBetween(a: Point, b: Point): number {
   const radians = Math.PI / 180;
@@ -462,6 +463,9 @@ export default function DispatcherViewPage() {
   const residents = (data?.residents ?? []).filter((item) => !displaySearch || (item.name + ' ' + item.id).toLowerCase().includes(displaySearch));
   const drivers = (data?.drivers ?? []).filter((item) => !displaySearch || (item.name + ' ' + item.id).toLowerCase().includes(displaySearch));
   const zones = (data?.zones ?? []).filter((item) => !displaySearch || (item.id + ' ' + item.source + ' ' + item.severity).toLowerCase().includes(displaySearch));
+  const transportRequests = (data?.requests ?? []).filter((item) =>
+    !displaySearch || `${item.resident_name} ${item.resident_id} ${item.notes ?? ''}`.toLowerCase().includes(displaySearch),
+  );
 
   const nearestDriverDistance = (resident: Person): number | null => {
     if (!data?.drivers.length) return null;
@@ -501,6 +505,20 @@ export default function DispatcherViewPage() {
       };
     }).sort((left, right) => left.distanceM - right.distanceM)
     : [];
+
+  const focusTransportRequest = (request: TransportRequest) => {
+    setUsersEnabled(true);
+    setHiddenUsers((current) => {
+      if (!current.has(request.resident_id)) return current;
+      const next = new Set(current);
+      next.delete(request.resident_id);
+      return next;
+    });
+    focusObject(
+      { kind: 'users', id: request.resident_id },
+      { lat: Number(request.resident_lat), lng: Number(request.resident_lng) },
+    );
+  };
 
   const clearDrawing = () => {
     setDrawVertices([]);
@@ -583,6 +601,7 @@ export default function DispatcherViewPage() {
                   <button aria-selected={layerView === 'users'} className="dispatcher-object-tab dispatcher-object-tab--users" onClick={() => setLayerView('users')} type="button">Users <b>{data.residents.length}</b></button>
                   <button aria-selected={layerView === 'drivers'} className="dispatcher-object-tab dispatcher-object-tab--drivers" onClick={() => setLayerView('drivers')} type="button">Drivers <b>{data.drivers.length}</b></button>
                   <button aria-selected={layerView === 'zones'} className="dispatcher-object-tab dispatcher-object-tab--zones" onClick={() => setLayerView('zones')} type="button">Zones <b>{data.zones.length}</b></button>
+                  <button aria-selected={layerView === 'requests'} className="dispatcher-object-tab dispatcher-object-tab--requests" onClick={() => setLayerView('requests')} type="button">Transport <b>{data.requests.length}</b></button>
                 </nav>
 
                 {layerView === 'users' && (
@@ -671,6 +690,42 @@ export default function DispatcherViewPage() {
                         </div>
                       )}
                     </section>
+                  </section>
+                )}
+
+                {layerView === 'requests' && (
+                  <section className="dispatcher-category-view dispatcher-category-view--requests" aria-label="Active transport request queue">
+                    <p className="dispatcher-request-queue__summary">
+                      ACTIVE QUEUE · {data.requests.length} REQUEST{data.requests.length === 1 ? '' : 'S'}
+                    </p>
+                    {transportRequests.length > 0 ? (
+                      <div className="dispatcher-request-queue">
+                        {transportRequests.map((request) => (
+                          <article className="dispatcher-queue-request" key={request.id}>
+                            <button
+                              aria-label={`Focus map on transport request for ${request.resident_name}`}
+                              className="dispatcher-queue-request__focus"
+                              onClick={() => focusTransportRequest(request)}
+                              type="button"
+                            >
+                              <span className="dispatcher-queue-request__topline">
+                                <strong>{request.priority === 1 ? 'PRIORITY 01 · IMMINENT' : 'PRIORITY 02 · APPROACHING'}</strong>
+                                <span>{request.status === 'assigned' ? 'ASSIGNED' : request.dispatch_status === 'pending' ? 'DRIVER OFFERED' : 'WAITING'}</span>
+                              </span>
+                              <span className="dispatcher-queue-request__name">{request.resident_name}</span>
+                              <span className="dispatcher-queue-request__meta">
+                                {request.tier.toUpperCase()} · {new Date(request.created_at).toLocaleString()}
+                              </span>
+                            </button>
+                            {request.notes && (
+                              <p className="dispatcher-queue-request__notes"><strong>NOTES:</strong> {request.notes}</p>
+                            )}
+                          </article>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="dispatcher-muted">{data.requests.length ? 'No requests match this filter.' : 'No active transport requests.'}</p>
+                    )}
                   </section>
                 )}
               </>
@@ -781,11 +836,17 @@ export default function DispatcherViewPage() {
               {(dispatchLinks).map((link) => (
                 <article className={'dispatcher-request-card dispatcher-request-card--' + link.status.toLowerCase().replace(/ /g, '-')} key={link.request.id}>
                   <div className="dispatcher-request-card__top">
-                    <span>{link.request.priority === 1 ? 'PRIORITY 01' : 'PRIORITY 02'}</span>
+                    <span>{link.request.priority === 1 ? 'PRIORITY 01 · IMMINENT' : 'PRIORITY 02 · APPROACHING'}</span>
                     <b>{link.status}</b>
                   </div>
                   <h2>{link.request.resident_name}</h2>
                   <p>USER REQUEST · {link.request.tier.toUpperCase()}</p>
+                  {link.request.notes && (
+                    <div className="dispatcher-request-card__notes">
+                      <strong>NOTES:</strong>
+                      <p>{link.request.notes}</p>
+                    </div>
+                  )}
                   {link.driver ? (
                     <div className="dispatcher-request-card__driver">
                       <span>DRIVER</span><strong>{link.driver.name}</strong>
@@ -794,6 +855,9 @@ export default function DispatcherViewPage() {
                   ) : (
                     <div className="dispatcher-request-card__empty">No available driver inside the pickup radius.</div>
                   )}
+                  <button className="dispatcher-request-card__focus" onClick={() => focusTransportRequest(link.request)} type="button">
+                    FOCUS RESIDENT ON MAP
+                  </button>
                 </article>
               ))}
               {data && dispatchLinks.length === 0 && <p className="dispatcher-empty">No active transport requests.</p>}

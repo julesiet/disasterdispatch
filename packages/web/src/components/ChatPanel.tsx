@@ -13,8 +13,8 @@ export type ChatPanelProps = {
   briefingAcknowledged: boolean;
   onAcknowledgeBriefing: () => void;
   onStartOver: () => void;
-  /** Creates a local mock request and returns its confirmed queue status. */
-  onRequestTransport: () => Promise<string>;
+  /** Creates a local mock request with the resident's pickup notes. */
+  onRequestTransport: (notes: string) => Promise<string>;
   /** Resident profile id used by the mock transport request. */
   residentId?: string | null | undefined;
   /** Language state — controlled externally by the live map. */
@@ -64,6 +64,13 @@ const UI: Record<
     sendBtn: string;
     sendingBtn: string;
     quickLabel: string;
+    transportPeopleQuestion: string;
+    transportMobilityQuestion: string;
+    transportConditionsQuestion: string;
+    invalidPeopleCount: string;
+    transportInputPlaceholder: string;
+    transportSending: string;
+    transportAccountRequired: string;
   }
 > = {
   en: {
@@ -95,6 +102,13 @@ const UI: Record<
     sendBtn: 'SEND',
     sendingBtn: '…',
     quickLabel: 'Quick actions',
+    transportPeopleQuestion: 'How many people do you need escorted? Include yourself; enter a whole number.',
+    transportMobilityQuestion: 'Does anyone need mobility or accessibility assistance getting to or into the vehicle? Briefly describe what would help, or say “none.”',
+    transportConditionsQuestion: 'Are there children, pets, access hazards, or a safer nearby pickup point the driver should know about? Share what is relevant, or say “none.”',
+    invalidPeopleCount: 'Please enter a whole number greater than zero so the driver knows how many people to expect.',
+    transportInputPlaceholder: 'Your transport details…',
+    transportSending: 'SENDING…',
+    transportAccountRequired: 'Please sign in or register before requesting mock transport so the request can be linked to you.',
   },
   es: {
     panelLabel: 'Asistente de IA para incidentes cercanos',
@@ -126,6 +140,13 @@ const UI: Record<
     sendBtn: 'ENVIAR',
     sendingBtn: '…',
     quickLabel: 'Acciones rápidas',
+    transportPeopleQuestion: '¿Cuántas personas necesitan acompañamiento? Inclúyete; escribe un número entero.',
+    transportMobilityQuestion: '¿Alguien necesita ayuda de movilidad o accesibilidad para llegar al vehículo o subir? Describe brevemente qué ayudaría, o escribe «ninguna».',
+    transportConditionsQuestion: '¿Hay niños, mascotas, peligros de acceso o un punto de recogida cercano más seguro que el conductor deba conocer? Comparte lo pertinente o escribe «ninguno».',
+    invalidPeopleCount: 'Escribe un número entero mayor que cero para que el conductor sepa cuántas personas esperar.',
+    transportInputPlaceholder: 'Detalles del transporte…',
+    transportSending: 'ENVIANDO…',
+    transportAccountRequired: 'Inicia sesión o regístrate antes de solicitar transporte de prueba para vincular la solicitud contigo.',
   },
 };
 
@@ -192,6 +213,8 @@ export function ChatPanel({
   const [transportSubmitting, setTransportSubmitting] = useState(false);
   const [transportCompleted, setTransportCompleted] = useState(false);
   const [transportError, setTransportError] = useState('');
+  const [transportIntakeStep, setTransportIntakeStep] = useState<0 | 1 | 2 | 3>(0);
+  const [transportAnswers, setTransportAnswers] = useState({ peopleCount: '', mobilityNeeds: '' });
   const chatBodyRef = useRef<HTMLDivElement>(null);
   const ui = UI[lang];
 
@@ -208,11 +231,67 @@ export function ChatPanel({
   const handleSend = useCallback(
     async (text?: string, visibleUserMessage?: string) => {
       const msg = (text ?? input).trim();
-      if (!msg || isLoading) return;
+      if (!msg || isLoading || transportSubmitting) return;
+
+      if (transportIntakeStep === 1) {
+        if (!/^\d+$/.test(msg) || !Number.isSafeInteger(Number(msg)) || Number(msg) < 1) {
+          setInput('');
+          appendLocalExchange(msg, ui.invalidPeopleCount);
+          return;
+        }
+        setTransportAnswers((answers) => ({ ...answers, peopleCount: String(Number(msg)) }));
+        setTransportIntakeStep(2);
+        setInput('');
+        appendLocalExchange(msg, ui.transportMobilityQuestion);
+        return;
+      }
+
+      if (transportIntakeStep === 2) {
+        setTransportAnswers((answers) => ({ ...answers, mobilityNeeds: msg }));
+        setTransportIntakeStep(3);
+        setInput('');
+        appendLocalExchange(msg, ui.transportConditionsQuestion);
+        return;
+      }
+
+      if (transportIntakeStep === 3) {
+        const notes = [
+          `People to escort: ${transportAnswers.peopleCount}`,
+          `Mobility / accessibility assistance: ${transportAnswers.mobilityNeeds}`,
+          `Pickup considerations: ${msg}`,
+        ].join('\n');
+        setTransportSubmitting(true);
+        setTransportError('');
+        try {
+          const reply = await onRequestTransport(notes);
+          appendLocalExchange(msg, reply);
+          setInput('');
+          setTransportIntakeStep(0);
+          setTransportCompleted(true);
+        } catch (caught) {
+          setTransportError(
+            caught instanceof Error ? caught.message : 'Could not submit the mock transport request.',
+          );
+        } finally {
+          setTransportSubmitting(false);
+        }
+        return;
+      }
+
       setInput('');
       await sendMessage(msg, visibleUserMessage ? { visibleUserMessage } : undefined);
     },
-    [input, isLoading, sendMessage],
+    [
+      appendLocalExchange,
+      input,
+      isLoading,
+      onRequestTransport,
+      sendMessage,
+      transportAnswers,
+      transportIntakeStep,
+      transportSubmitting,
+      ui,
+    ],
   );
 
   const handleSuggestedAction = useCallback(
@@ -221,23 +300,19 @@ export function ChatPanel({
         await sendMessage(label);
         return;
       }
-      if (transportSubmitting || transportCompleted) return;
+      if (transportSubmitting || transportCompleted || transportIntakeStep !== 0) return;
 
-      setTransportSubmitting(true);
-      setTransportError('');
-      try {
-        const reply = await onRequestTransport();
-        appendLocalExchange(label, reply);
-        setTransportCompleted(true);
-      } catch (caught) {
-        setTransportError(
-          caught instanceof Error ? caught.message : 'Could not submit the mock transport request.',
-        );
-      } finally {
-        setTransportSubmitting(false);
+      if (!residentId) {
+        appendLocalExchange(label, ui.transportAccountRequired);
+        return;
       }
+
+      setTransportError('');
+      setTransportAnswers({ peopleCount: '', mobilityNeeds: '' });
+      setTransportIntakeStep(1);
+      appendLocalExchange(label, ui.transportPeopleQuestion);
     },
-    [appendLocalExchange, onRequestTransport, sendMessage, transportCompleted, transportSubmitting],
+    [appendLocalExchange, residentId, sendMessage, transportCompleted, transportIntakeStep, transportSubmitting, ui.transportAccountRequired, ui.transportPeopleQuestion],
   );
 
   return (
@@ -326,6 +401,8 @@ export function ChatPanel({
                 onClick={() => {
                   setTransportCompleted(false);
                   setTransportError('');
+                  setTransportIntakeStep(0);
+                  setTransportAnswers({ peopleCount: '', mobilityNeeds: '' });
                   onStartOver();
                 }}
                 title={ui.newConv}
@@ -387,7 +464,7 @@ export function ChatPanel({
                         {msg.suggestedActions.map((action) => (
                           <button
                             className={`chat-action-pill${action.type === 'offer_transport' ? ' chat-action-pill--transport' : ''}`}
-                            disabled={isLoading || transportSubmitting || (action.type === 'offer_transport' && transportCompleted)}
+                            disabled={isLoading || transportSubmitting || (action.type === 'offer_transport' && (transportCompleted || transportIntakeStep > 0))}
                             key={action.type}
                             onClick={() => void handleSuggestedAction(action.type, action.label)}
                             type="button"
@@ -436,17 +513,17 @@ export function ChatPanel({
             }}
           >
             <input
-              aria-label={ui.inputPlaceholder}
+              aria-label={transportIntakeStep > 0 ? ui.transportInputPlaceholder : ui.inputPlaceholder}
               autoComplete="off"
-              disabled={isLoading}
+              disabled={isLoading || transportSubmitting}
               maxLength={500}
               onChange={(event) => setInput(event.target.value)}
-              placeholder={ui.inputPlaceholder}
+              placeholder={transportIntakeStep > 0 ? ui.transportInputPlaceholder : ui.inputPlaceholder}
               type="text"
               value={input}
             />
-            <button aria-label={ui.sendBtn} disabled={!input.trim() || isLoading} type="submit">
-              {isLoading ? ui.sendingBtn : ui.sendBtn}
+            <button aria-label={ui.sendBtn} disabled={!input.trim() || isLoading || transportSubmitting} type="submit">
+              {transportSubmitting ? ui.transportSending : isLoading ? ui.sendingBtn : ui.sendBtn}
             </button>
           </form>
         </>

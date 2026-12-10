@@ -15,6 +15,17 @@ const RESIDENT_SESSION_KEY = 'disasterdispatch.liveResident';
 
 type Location = { lat: number; lng: number; source: 'manual' | 'device' | 'test' | 'registered' };
 type ResidentProfile = { id: string; name: string; firstName: string; lastName: string; phone: string; lat: number; lng: number; created_at: string; location_label?: string | null };
+type ResidentTransportSnapshot = {
+  id: string;
+  status: 'waiting' | 'assigned';
+  dispatch_status: 'pending' | 'accepted' | 'declined' | null;
+  latest_dispatch_id: string | null;
+  latest_driver_id: string | null;
+  driver_name: string | null;
+  last_declined_dispatch_id: string | null;
+  last_declined_driver_id: string | null;
+  last_declined_driver_name: string | null;
+};
 type EntryScreen = 'landing' | 'returning' | 'signup' | 'confirm' | 'map';
 type SignupLocation = { lat: number; lng: number; label: string };
 type Position2D = [number, number];
@@ -111,6 +122,59 @@ function formatDistance(distanceM: number): string {
   return distanceM < 1000 ? `${Math.round(distanceM)} m` : `${(distanceM / 1000).toFixed(1)} km`;
 }
 
+function transportStatusKey(request: ResidentTransportSnapshot): string {
+  return [
+    request.id,
+    request.status,
+    request.dispatch_status ?? '',
+    request.latest_dispatch_id ?? '',
+    request.last_declined_dispatch_id ?? '',
+  ].join(':');
+}
+
+function transportStatusUpdate(
+  request: ResidentTransportSnapshot,
+  previous: ResidentTransportSnapshot,
+  lang: Lang,
+): string {
+  const newDecline = request.last_declined_dispatch_id !== previous.last_declined_dispatch_id;
+  if (newDecline) {
+    const declinedDriver = request.last_declined_driver_name ?? (lang === 'es' ? 'El conductor' : 'The driver');
+    if (request.status === 'assigned' && request.driver_name) {
+      return lang === 'es'
+        ? `${declinedDriver} rechazó la solicitud; ${request.driver_name} la aceptó después en la simulación. La recogida no está confirmada en el mundo real.`
+        : `${declinedDriver} rejected the request; ${request.driver_name} later accepted it in the simulation. No real pickup is confirmed.`;
+    }
+    if (request.dispatch_status === 'pending' && request.driver_name) {
+      return lang === 'es'
+        ? `${declinedDriver} rechazó la solicitud. Se envió una oferta de prueba a ${request.driver_name}; esperamos su respuesta.`
+        : `${declinedDriver} rejected the request. A mock offer was sent to ${request.driver_name}; we’re waiting for their response.`;
+    }
+    return lang === 'es'
+      ? `${declinedDriver} rechazó la solicitud. Sigue en la cola local mientras se busca otro conductor disponible.`
+      : `${declinedDriver} rejected the request. It remains in the local queue while dispatch looks for another available driver.`;
+  }
+
+  if (request.status === 'assigned' && request.driver_name) {
+    return lang === 'es'
+      ? `${request.driver_name} aceptó tu solicitud de recogida de prueba. Esto no confirma un transporte real.`
+      : `${request.driver_name} accepted your mock pickup request. This does not confirm real transportation.`;
+  }
+  if (request.dispatch_status === 'pending' && request.driver_name) {
+    return lang === 'es'
+      ? `Se envió una oferta de recogida de prueba a ${request.driver_name}. Esperamos su respuesta.`
+      : `A mock pickup offer was sent to ${request.driver_name}. We’re waiting for their response.`;
+  }
+  if (request.dispatch_status === 'declined' && request.last_declined_driver_name) {
+    return lang === 'es'
+      ? `${request.last_declined_driver_name} rechazó la solicitud. Sigue en la cola local mientras se busca otro conductor.`
+      : `${request.last_declined_driver_name} rejected the request. It remains in the local queue while dispatch looks for another driver.`;
+  }
+  return lang === 'es'
+    ? 'Tu solicitud sigue en la cola local de transporte de prueba.'
+    : 'Your request remains in the local mock transport queue.';
+}
+
 function displayZoneName(incident: Incident): string {
   return incident.source === 'firms' ? 'NASA FIRMS hotspot' : 'Reported incident';
 }
@@ -126,7 +190,7 @@ function zonePopupContent(incident: Incident, hasSelectedLocation: boolean): str
 }
 
 export default function HeatmapPage() {
-  const { data, status } = useHeatmapStream();
+  const { data, status, revision } = useHeatmapStream();
   const { residentView, endResidentView } = useResidentView();
   const navigate = useNavigate();
   const [location, setLocation] = useState<Location | null>(() => {
@@ -163,6 +227,11 @@ export default function HeatmapPage() {
   const locationLayerRef = useRef<L.FeatureGroup | null>(null);
   const signupMarkerRef = useRef<L.CircleMarker | null>(null);
   const locationRef = useRef<Location | null>(location);
+  const residentTransportSnapshotRef = useRef<{
+    residentId: string;
+    snapshot: ResidentTransportSnapshot;
+  } | null>(null);
+  const residentTransportFetchSequenceRef = useRef(0);
 
   // ── Page-level chatbot state (single shared conversation) ───────────────────
   const chatbot = useChatbot({
@@ -185,6 +254,55 @@ export default function HeatmapPage() {
   // chatbot.resetConversation is stable (useCallback with no deps)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location?.lat, location?.lng]);
+
+  useEffect(() => {
+    const residentId = residentProfile?.id;
+    if (!residentId) {
+      residentTransportSnapshotRef.current = null;
+      residentTransportFetchSequenceRef.current += 1;
+      return;
+    }
+
+    if (residentTransportSnapshotRef.current?.residentId !== residentId) {
+      residentTransportSnapshotRef.current = null;
+    }
+
+    const controller = new AbortController();
+    const fetchSequence = ++residentTransportFetchSequenceRef.current;
+
+    const refreshTransportStatus = async () => {
+      try {
+        const response = await fetch(
+          `/api/v1/residents/${encodeURIComponent(residentId)}/transport-requests/active`,
+          { signal: controller.signal },
+        );
+        if (!response.ok) return;
+
+        const result = await response.json() as { request: ResidentTransportSnapshot | null };
+        if (fetchSequence !== residentTransportFetchSequenceRef.current) return;
+
+        const previous = residentTransportSnapshotRef.current;
+        const current = result.request;
+        if (
+          current &&
+          previous?.residentId === residentId &&
+          previous.snapshot.id === current.id &&
+          transportStatusKey(previous.snapshot) !== transportStatusKey(current)
+        ) {
+          chatbot.appendLocalAssistantMessage(transportStatusUpdate(current, previous.snapshot, chatLang));
+        }
+
+        residentTransportSnapshotRef.current = current ? { residentId, snapshot: current } : null;
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          // Keep the last known request state; the next live-feed update will retry.
+        }
+      }
+    };
+
+    void refreshTransportStatus();
+    return () => controller.abort();
+  }, [revision, residentProfile?.id, chatLang, chatbot.appendLocalAssistantMessage]);
 
   const reference = location ?? { lat: MAP_CENTER[0], lng: MAP_CENTER[1] };
   const incidents = useMemo<Incident[]>(() => {
@@ -596,7 +714,7 @@ export default function HeatmapPage() {
     : residentCoordinates;
   const selectedZone = nearestIncident;
 
-  const createMockTransportRequest = useCallback(async () => {
+  const createMockTransportRequest = useCallback(async (notes: string) => {
     if (!residentProfile?.id) {
       throw new Error(
         chatLang === 'es'
@@ -611,19 +729,24 @@ export default function HeatmapPage() {
     const response = await fetch(`/api/v1/residents/${encodeURIComponent(residentProfile.id)}/transport-requests`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lat: location.lat, lng: location.lng }),
+      body: JSON.stringify({ lat: location.lat, lng: location.lng, notes }),
     });
     const result = await response.json() as {
       already_active?: boolean;
-      request?: {
-        status: string;
-        dispatch_status: string | null;
-        driver_name: string | null;
-      };
+      request?: ResidentTransportSnapshot;
       error?: string;
     };
     if (!response.ok || !result.request) {
       throw new Error(result.error ?? 'Could not submit the mock transport request.');
+    }
+
+    residentTransportFetchSequenceRef.current += 1;
+    const currentSnapshot = residentTransportSnapshotRef.current;
+    if (
+      currentSnapshot?.residentId !== residentProfile.id ||
+      currentSnapshot.snapshot.id !== result.request.id
+    ) {
+      residentTransportSnapshotRef.current = { residentId: residentProfile.id, snapshot: result.request };
     }
 
     const driverMessage = result.request.driver_name
@@ -638,14 +761,18 @@ export default function HeatmapPage() {
         ? 'La solicitud está en la cola local de transporte de prueba. No hay un conductor disponible dentro del radio de recogida ahora.'
         : 'Your request is in the local mock dispatch queue. No available driver is within the pickup radius right now.';
 
+    const notesMessage = chatLang === 'es'
+      ? 'Adjunté tus notas para que el conductor pueda revisarlas.'
+      : 'I attached your NOTES so the driver can review them.';
+
     if (result.already_active) {
       return chatLang === 'es'
-        ? `Ya tienes una solicitud de transporte activa (estado: ${result.request.status}). ${driverMessage} Esto es una simulación; no se ha organizado un transporte real.`
-        : `You already have an active transport request (status: ${result.request.status}). ${driverMessage} This is a simulation; no real transport has been arranged.`;
+        ? `Ya tienes una solicitud de transporte activa (estado: ${result.request.status}). ${driverMessage} ${notesMessage} Esto es una simulación; no se ha organizado un transporte real.`
+        : `You already have an active transport request (status: ${result.request.status}). ${driverMessage} ${notesMessage} This is a simulation; no real transport has been arranged.`;
     }
     return chatLang === 'es'
-      ? `Registré tu solicitud en la cola local de transporte de prueba. ${driverMessage} No se ha organizado un transporte real.`
-      : `I logged your request in the local mock transport queue. ${driverMessage} No real transport has been arranged.`;
+      ? `Registré tu solicitud en la cola local de transporte de prueba. ${driverMessage} ${notesMessage} No se ha organizado un transporte real.`
+      : `I logged your request in the local mock transport queue. ${driverMessage} ${notesMessage} No real transport has been arranged.`;
   }, [chatLang, location, residentProfile]);
 
   return (

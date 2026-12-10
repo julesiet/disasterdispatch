@@ -2640,6 +2640,25 @@ a {
   font-size: 0.61rem;
 }
 
+.request-card__notes {
+  display: block;
+  max-height: 4.4em;
+  overflow: hidden;
+  padding: 0.42rem 0.5rem;
+  border-left: 2px solid #bd7939;
+  background: #faf7f0;
+  color: #535c53;
+  font-size: 0.68rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.request-card__notes strong {
+  color: #8f5626;
+  font-family: 'Courier New', monospace;
+  font-size: 0.62rem;
+}
+
 .request-card__actions {
   display: flex;
   flex-wrap: wrap;
@@ -2712,6 +2731,31 @@ a {
   font-family: 'Courier New', monospace;
   font-size: 0.56rem !important;
   white-space: nowrap;
+}
+
+.resident-request-notes {
+  margin: 0.75rem 1rem 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid #e0d8c8;
+  border-left: 3px solid #bd7939;
+  background: #faf8f2;
+}
+
+.resident-request-notes h3 {
+  margin: 0 0 0.35rem;
+  color: #805027;
+  font-family: 'Courier New', monospace;
+  font-size: 0.63rem;
+  letter-spacing: 0.05em;
+}
+
+.resident-request-notes p {
+  margin: 0;
+  color: #424b44;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .resident-history__messages {
@@ -3025,7 +3069,7 @@ a {
 
 .dispatcher-object-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.3rem;
   margin: 0.2rem 0 0.65rem;
 }
@@ -3080,6 +3124,102 @@ a {
 .dispatcher-object-tab--zones[aria-selected='true'] {
   background: #f8ece8;
   color: #a84332;
+}
+
+.dispatcher-object-tab--requests {
+  border-bottom-color: #b17a36;
+  font-size: 0.56rem;
+}
+
+.dispatcher-object-tab--requests[aria-selected='true'] {
+  background: #f8f1df;
+  color: #805a1f;
+}
+
+.dispatcher-category-view--requests {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.dispatcher-request-queue__summary {
+  margin: 0;
+  color: #76643f;
+  font-family: 'Courier New', monospace;
+  font-size: 0.59rem;
+  font-weight: 700;
+}
+
+.dispatcher-request-queue {
+  display: flex;
+  max-height: 54vh;
+  flex-direction: column;
+  gap: 0.4rem;
+  overflow-y: auto;
+}
+
+.dispatcher-queue-request {
+  padding: 0.5rem;
+  border: 1px solid #d8d3c6;
+  border-left: 3px solid #85867a;
+  background: #fffef9;
+}
+
+.dispatcher-queue-request__focus {
+  display: grid;
+  width: 100%;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dispatcher-queue-request__topline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem;
+  color: #805a1f;
+  font-family: 'Courier New', monospace;
+  font-size: 0.52rem;
+}
+
+.dispatcher-queue-request__topline span {
+  color: #677168;
+  text-align: right;
+}
+
+.dispatcher-queue-request__name {
+  color: #28332c;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 0.88rem;
+}
+
+.dispatcher-queue-request__meta {
+  color: #737b73;
+  font-family: 'Courier New', monospace;
+  font-size: 0.54rem;
+}
+
+.dispatcher-queue-request__notes {
+  margin: 0.4rem 0 0;
+  padding-top: 0.35rem;
+  border-top: 1px solid #e4e0d5;
+  color: #4f574f;
+  font-size: 0.65rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.dispatcher-queue-request__notes strong {
+  color: #805a1f;
+  font-family: 'Courier New', monospace;
+  font-size: 0.58rem;
 }
 
 .dispatcher-category-enable {
@@ -3532,6 +3672,30 @@ a {
   font-size: 0.57rem;
 }
 
+.dispatcher-request-card__notes {
+  margin: 0 0 0.55rem;
+  padding: 0.45rem 0.5rem;
+  border-left: 2px solid #bd7939;
+  background: #f7f3e9;
+  color: #4e574f;
+  font-size: 0.67rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.dispatcher-request-card__notes strong {
+  display: block;
+  margin-bottom: 0.2rem;
+  color: #805a1f;
+  font-family: 'Courier New', monospace;
+  font-size: 0.58rem;
+}
+
+.dispatcher-request-card__notes p {
+  margin: 0;
+}
+
 .dispatcher-request-card__driver {
   justify-content: flex-start;
   flex-wrap: wrap;
@@ -3556,6 +3720,18 @@ a {
   color: #69736b;
   font-size: 0.7rem;
   line-height: 1.45;
+}
+
+.dispatcher-request-card__focus {
+  margin-top: 0.45rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid #b7c0b7;
+  background: #fffef9;
+  color: #394b3f;
+  cursor: pointer;
+  font-family: 'Courier New', monospace;
+  font-size: 0.55rem;
+  font-weight: 700;
 }
 
 .dispatcher-map .leaflet-pane,
